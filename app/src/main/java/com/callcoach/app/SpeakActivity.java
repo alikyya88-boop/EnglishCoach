@@ -1,0 +1,865 @@
+package com.callcoach.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Günlük 20 dk konuşma koçu, iki bölüm:
+ * 0) Shadowing — 7 dk: doğal cümleyi dinle, aynı ritimle tekrar et. Seviye 1–5 kendiliğinden ayarlanır.
+ * 1) Sohbet koçu — 13 dk: yapay zekâ ile gerçek sohbet. Her cevapta en fazla 1 düzeltme,
+ *    düzeltilmiş cümleyi sesli tekrar, takılınca Türkçe yardım, konuşma hızı ölçümü, seviye 1–5.
+ */
+public class SpeakActivity extends Activity {
+
+    static final String[] STAGE_NAMES = {"🔁 Shadowing", "💬 Sohbet"};
+    static final String[] STAGE_PARTS = {Store.S_REPEAT, Store.S_INTERVIEW};
+
+    // Shadowing seviyeleri
+    static final String[] SHADOW_LEVEL = {
+            "very common everyday sentences of 5-8 words, simple grammar",
+            "everyday sentences of 8-11 words with common phrasal verbs",
+            "natural sentences of 10-14 words with phrasal verbs and fixed expressions people use when giving opinions or telling stories",
+            "longer natural sentences of 13-18 words with idioms, linking words and some academic vocabulary",
+            "fast, native-like sentences of 16-24 words with idioms, complex clauses and connected speech",
+    };
+    static final float[] SHADOW_RATE = {0.8f, 0.88f, 0.95f, 1.0f, 1.08f};
+
+    // Sohbet seviyeleri ve konuları
+    static final String[] CHAT_LEVEL = {
+            "Level 1: very easy. Ask simple personal questions (daily routine, food, hobbies, weekend). Speak slowly with short, simple sentences. Never disagree.",
+            "Level 2: easy. Talk about experiences and plans (travel, work, childhood, goals). Simple sentences; ask for a little more detail.",
+            "Level 3: medium. Ask for opinions on everyday issues and reasons for them. Normal speed; sometimes ask 'why?' or for an example.",
+            "Level 4: upper. Discuss social and abstract topics (education, technology and society, cities, work culture). Ask them to compare, explain causes and effects; occasionally offer a different view.",
+            "Level 5: advanced. Debate: take the opposite side politely, challenge their arguments, ask hypothetical questions, use idioms and natural fast speech.",
+    };
+    static final String[][] CHAT_TOPICS = {
+            {"your daily routine", "food and cooking", "your hobbies", "your weekend", "your home and neighbourhood", "music and films you like"},
+            {"a memorable trip", "your job and a typical workday", "childhood memories", "your plans for next year", "learning something new", "a person who influenced you"},
+            {"social media", "living in a city versus the countryside", "working from home", "healthy habits", "money and saving", "friendship as adults"},
+            {"how technology changes relationships", "what makes a good education", "the future of work and AI", "tourism and local culture", "fame and influencers", "consumerism"},
+            {"should university be free", "is privacy dead in the digital age", "should AI make important decisions", "is ambition always good", "should we judge historical figures by today's values", "is happiness a choice"},
+    };
+
+    private Store store;
+    private Gemini ai;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private SpeechRecognizer rec;
+    private final ExecutorService bg = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private int stage = 0;
+    private final Button[] tabs = new Button[2];
+    private LinearLayout body, controls;
+    private LinearLayout target;     // içeriğin eklendiği yer (sohbette kalıcı sohbet kutusu)
+    private LinearLayout chatBox;
+    private ScrollView scroll;
+    private TextView timer, status;
+    private long since = 0;
+    private final boolean[] doneToast = new boolean[2];
+    private Runnable afterSpeak;
+    private boolean interrupted = false;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        store = new Store(this);
+        ai = new Gemini(store.apiKey(), store.model());
+
+        LinearLayout root = Ui.column(this);
+        root.setBackgroundColor(Ui.BG);
+        int p = Ui.dp(this, 14);
+        root.setPadding(p, p * 2, p, p);
+
+        root.addView(Ui.text(this, "🗣 Konuşma — 20 dk", 22, Ui.TEXT, true));
+        timer = Ui.text(this, "", 14, Ui.ACCENT, true);
+        root.addView(timer, Ui.matchWrap(this, 2));
+
+        LinearLayout tabRow = Ui.row(this);
+        for (int i = 0; i < 2; i++) {
+            final int idx = i;
+            tabs[i] = Ui.button(this, STAGE_NAMES[i], Ui.CARD);
+            tabs[i].setTextSize(15);
+            tabs[i].setOnClickListener(v -> switchStage(idx));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+            if (i > 0) lp.leftMargin = Ui.dp(this, 6);
+            tabRow.addView(tabs[i], lp);
+        }
+        root.addView(tabRow, Ui.matchWrap(this, 10));
+
+        scroll = new ScrollView(this);
+        body = Ui.column(this);
+        body.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+        scroll.addView(body);
+        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+
+        status = Ui.text(this, "", 15, Ui.AMBER, true);
+        status.setGravity(Gravity.CENTER);
+        root.addView(status, Ui.matchWrap(this, 4));
+        controls = Ui.column(this);
+        root.addView(controls, Ui.matchWrap(this, 4));
+        setContentView(root);
+
+        tts = new TextToSpeech(this, st -> {
+            if (st != TextToSpeech.SUCCESS) { toast("Telefonda İngilizce ses motoru yok."); return; }
+            int r = tts.setLanguage(store.accentLocale());
+            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) tts.setLanguage(Locale.US);
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String id) { }
+                @Override public void onDone(String id) { ui.post(() -> spoken()); }
+                @Override public void onError(String id) { ui.post(() -> spoken()); }
+            });
+            ttsReady = true;
+        });
+
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+
+        stage = store.partDone(Store.today(), STAGE_PARTS[0]) ? 1 : 0;
+        paintTabs();
+        renderStage();
+    }
+
+    // ================================================================ Süre
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            int run = (int) ((System.currentTimeMillis() - since) / 1000);
+            String part = STAGE_PARTS[stage];
+            int sec = store.seconds(Store.today(), part) + run;
+            int goal = Store.goalSeconds(part);
+            int total = store.seconds(Store.today(), Store.SPEAK) + run;
+            String st = sec >= goal ? "✅ tamam"
+                    : String.format(Locale.US, "%d:%02d / %d:00", sec / 60, sec % 60, goal / 60);
+            timer.setText(STAGE_NAMES[stage] + ": " + st + "     •     Toplam: " + Math.min(20, total / 60) + "/20 dk");
+            if (sec >= goal && !doneToast[stage]) {
+                doneToast[stage] = true;
+                toast(stage == 0 ? "Shadowing süresi doldu 👍 Sıradaki: Sohbet" : "Sohbet süresi doldu 👍 İstersen \"Bitir ve değerlendir\"e bas.");
+            }
+            if (recActive) {
+                int left = (int) Math.max(0, (recEnd - System.currentTimeMillis()) / 1000);
+                status.setText("⏺ Dinliyorum… (" + left + " sn)   •   bitince ⏹'e bas");
+            }
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    private void flush() {
+        long now = System.currentTimeMillis();
+        int secs = (int) ((now - since) / 1000);
+        store.addSeconds(STAGE_PARTS[stage], secs);
+        store.addSeconds(Store.SPEAK, secs);
+        since = now;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        since = System.currentTimeMillis();
+        for (int i = 0; i < 2; i++) doneToast[i] = store.partDone(Store.today(), STAGE_PARTS[i]);
+        if (interrupted) { interrupted = false; renderStage(); }
+        ui.post(tick);
+    }
+
+    @Override protected void onPause() {
+        flush();
+        ui.removeCallbacks(tick);
+        if (recActive || afterSpeak != null) interrupted = true;
+        cancelAll();
+        super.onPause();
+    }
+
+    private void switchStage(int s) {
+        if (s == stage) return;
+        cancelAll();
+        flush();
+        stage = s;
+        paintTabs();
+        renderStage();
+    }
+
+    private void paintTabs() {
+        for (int i = 0; i < 2; i++)
+            tabs[i].setBackground(Ui.round(i == stage ? Ui.ACCENT : Ui.CARD, Ui.dp(this, 12)));
+    }
+
+    private void renderStage() {
+        body.removeAllViews();
+        controls.removeAllViews();
+        target = body;
+        status.setText("");
+        if (stage == 0) renderShadow(); else renderChat();
+    }
+
+    // ================================================================ Ses: konuşma (TTS)
+
+    private void speak(String text, float rate, Runnable then) {
+        if (!ttsReady) { toast("Ses motoru hazırlanıyor, bir saniye sonra tekrar dene."); return; }
+        if (recActive) cancelRecording();
+        afterSpeak = then;
+        tts.setSpeechRate(store.speed() * rate);
+        status.setText("🔊 Dinle…");
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "s" + System.currentTimeMillis());
+    }
+
+    private void spoken() {
+        Runnable r = afterSpeak;
+        afterSpeak = null;
+        if (status.getText().toString().startsWith("🔊")) status.setText("");
+        if (r != null && !isFinishing()) r.run();
+    }
+
+    // ================================================================ Ses: kayıt
+
+    interface Done { void on(String text, int seconds); }
+
+    private boolean recActive = false, recStopping = false;
+    private long recEnd = 0, recStart = 0;
+    private String recLang = "en-US";
+    private StringBuilder recBuf;
+    private Done recDone;
+    private TextView recLive;
+
+    private final Runnable recTimeout = this::requestStop;
+    private final Runnable recSafety = this::deliver;
+
+    /** maxSec saniye dinler; sessizlikte kesilirse kendini yeniden başlatır (uzun cevaplar için). */
+    private void record(int maxSec, String lang, TextView live, Done done) {
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+            toast("Önce mikrofon iznini ver, sonra tekrar dene.");
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast("Telefonunda ses tanıma yok. Google uygulamasını güncelle.");
+            return;
+        }
+        if (tts != null) tts.stop();
+        afterSpeak = null;
+        if (rec == null) {
+            rec = SpeechRecognizer.createSpeechRecognizer(this);
+            rec.setRecognitionListener(listener);
+        }
+        recBuf = new StringBuilder();
+        recDone = done;
+        recLive = live;
+        recLang = lang;
+        recActive = true;
+        recStopping = false;
+        recStart = System.currentTimeMillis();
+        recEnd = recStart + maxSec * 1000L;
+        ui.postDelayed(recTimeout, maxSec * 1000L);
+        if (recLive != null) { recLive.setText("…"); recLive.setTextColor(Ui.MUTED); }
+        showStopButton(true);
+        startRec();
+    }
+
+    private void startRec() {
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, recLang);
+        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000);
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500);
+        try { rec.startListening(i); } catch (Exception e) { deliver(); }
+    }
+
+    private void requestStop() {
+        if (!recActive || recStopping) return;
+        recStopping = true;
+        try { rec.stopListening(); } catch (Exception ignored) { }
+        ui.postDelayed(recSafety, 2500);
+    }
+
+    private void deliver() {
+        if (!recActive) return;
+        recActive = false;
+        recStopping = false;
+        ui.removeCallbacks(recTimeout);
+        ui.removeCallbacks(recSafety);
+        status.setText("");
+        showStopButton(false);
+        int secs = (int) Math.max(1, (System.currentTimeMillis() - recStart) / 1000);
+        Done d = recDone;
+        recDone = null;
+        if (d != null) d.on(recBuf.toString().trim(), secs);
+    }
+
+    private void cancelRecording() {
+        recActive = false;
+        recStopping = false;
+        recDone = null;
+        ui.removeCallbacks(recTimeout);
+        ui.removeCallbacks(recSafety);
+        showStopButton(false);
+        if (rec != null) try { rec.cancel(); } catch (Exception ignored) { }
+    }
+
+    private void cancelAll() {
+        cancelRecording();
+        afterSpeak = null;
+        if (tts != null) tts.stop();
+        status.setText("");
+    }
+
+    private Button stopBtn;
+
+    /** Kayıt sırasında alttaki düğmelerin yerine büyük bir ⏹ düğmesi göster. */
+    private void showStopButton(boolean on) {
+        if (stopBtn == null) {
+            stopBtn = Ui.button(this, "⏹ Bitirdim", Ui.RED);
+            stopBtn.setTextSize(18);
+            stopBtn.setOnClickListener(v -> requestStop());
+        }
+        for (int i = 0; i < controls.getChildCount(); i++) {
+            View c = controls.getChildAt(i);
+            if (c != stopBtn) c.setVisibility(on ? View.GONE : View.VISIBLE);
+        }
+        if (on && stopBtn.getParent() == null) controls.addView(stopBtn, Ui.matchWrap(this, 4));
+        if (!on && stopBtn.getParent() != null) controls.removeView(stopBtn);
+    }
+
+    private boolean timeLeft() { return System.currentTimeMillis() < recEnd - 1000; }
+
+    private final RecognitionListener listener = new RecognitionListener() {
+        @Override public void onReadyForSpeech(Bundle params) { }
+        @Override public void onBeginningOfSpeech() { }
+        @Override public void onRmsChanged(float rmsdB) { }
+        @Override public void onBufferReceived(byte[] buffer) { }
+        @Override public void onEndOfSpeech() { }
+        @Override public void onEvent(int eventType, Bundle params) { }
+
+        @Override public void onPartialResults(Bundle r) {
+            if (!recActive || recLive == null) return;
+            ArrayList<String> m = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            String part = (m != null && !m.isEmpty()) ? m.get(0) : "";
+            recLive.setText((recBuf + " " + part).trim());
+            recLive.setTextColor(Ui.TEXT);
+        }
+
+        @Override public void onResults(Bundle r) {
+            if (!recActive) return;
+            ArrayList<String> m = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            if (m != null && !m.isEmpty() && !m.get(0).trim().isEmpty())
+                recBuf.append(recBuf.length() > 0 ? " " : "").append(m.get(0).trim());
+            if (recLive != null) recLive.setText(recBuf.toString());
+            if (!recStopping && timeLeft()) startRec(); else deliver();
+        }
+
+        @Override public void onError(int error) {
+            if (!recActive) return;
+            boolean silent = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
+            if (!recStopping && timeLeft() && (silent || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
+                ui.postDelayed(() -> { if (recActive && !recStopping) startRec(); }, 250);
+                return;
+            }
+            if (!silent && error != SpeechRecognizer.ERROR_CLIENT && recBuf.length() == 0) {
+                if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT)
+                    toast("Ses tanıma için internet gerekli.");
+                else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                    toast("Mikrofon izni gerekli.");
+                else toast("Ses tanıma hatası (" + error + ")");
+            }
+            deliver();
+        }
+    };
+
+    // ================================================================ Yardımcılar
+
+    private TextView addText(String s, float sp, int color, boolean bold, int topDp) {
+        TextView t = Ui.text(this, s, sp, color, bold);
+        target.addView(t, Ui.matchWrap(this, topDp));
+        return t;
+    }
+
+    private Button control(String s, int color) {
+        Button b = Ui.button(this, s, color);
+        b.setTextSize(17);
+        controls.addView(b, Ui.matchWrap(this, 4));
+        return b;
+    }
+
+    private Button smallBtn(String s) {
+        Button b = Ui.button(this, s, Ui.BG);
+        b.setTextSize(13);
+        b.setTextColor(Ui.ACCENT);
+        return b;
+    }
+
+    private void scrollDown() { scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN)); }
+
+    private void toast(String m) { ui.post(() -> Toast.makeText(this, m, Toast.LENGTH_LONG).show()); }
+
+    private static String clean(String out) {
+        out = out.trim();
+        if (out.startsWith("```")) out = out.replaceFirst("^```(json)?", "").replaceAll("```\\s*$", "").trim();
+        return out;
+    }
+
+    interface Got { void on(JSONObject j); }
+
+    /** Gemini'den JSON al (isteğe bağlı günlük önbellekle). Hata olursa "Tekrar dene" gösterir. */
+    private void ask(String cacheKey, String system, JSONArray contents, double temp, Got got, Runnable onFail) {
+        String cached = cacheKey == null ? null : store.cache(cacheKey);
+        if (cached != null) {
+            try { got.on(new JSONObject(cached)); return; } catch (Exception ignored) { }
+        }
+        final int myStage = stage;
+        bg.execute(() -> {
+            try {
+                JSONObject j = new JSONObject(clean(ai.generate(system, contents, true, temp)));
+                if (cacheKey != null) store.putCache(cacheKey, j.toString());
+                ui.post(() -> { if (stage == myStage && !isFinishing()) got.on(j); });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (stage != myStage || isFinishing()) return;
+                    addText("⚠️ " + e.getMessage(), 13, Ui.AMBER, false, 8);
+                    if (onFail != null) onFail.run();
+                    scrollDown();
+                });
+            }
+        });
+    }
+
+    private static JSONArray userMsg(String text) {
+        try { return new JSONArray().put(Gemini.msg("user", text)); } catch (Exception e) { return new JSONArray(); }
+    }
+
+    private static List<String> words(String s) {
+        List<String> out = new ArrayList<>();
+        for (String t : s.toLowerCase(Locale.US).split("\\s+")) {
+            t = t.replaceAll("[^a-z0-9']", "");
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    /** En uzun ortak alt dizi: asıl cümlenin hangi kelimeleri söylendi? */
+    private static boolean[] matchWords(List<String> ref, List<String> hyp) {
+        int n = ref.size(), m = hyp.size();
+        int[][] d = new int[n + 1][m + 1];
+        for (int i = n - 1; i >= 0; i--)
+            for (int j = m - 1; j >= 0; j--)
+                d[i][j] = ref.get(i).equals(hyp.get(j)) ? d[i + 1][j + 1] + 1 : Math.max(d[i + 1][j], d[i][j + 1]);
+        boolean[] hit = new boolean[n];
+        int i = 0, j = 0;
+        while (i < n && j < m) {
+            if (ref.get(i).equals(hyp.get(j))) { hit[i] = true; i++; j++; }
+            else if (d[i + 1][j] >= d[i][j + 1]) i++;
+            else j++;
+        }
+        return hit;
+    }
+
+    /** Asıl cümleyi kaçırılan kelimeler kırmızı olacak şekilde boyar; yüzdeyi döndürür. */
+    private int colorMatch(TextView tv, String ref, String said) {
+        List<String> refW = words(ref);
+        boolean[] hit = matchWords(refW, words(said));
+        int ok = 0;
+        for (boolean h : hit) if (h) ok++;
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        int wi = 0;
+        for (String tok : ref.split("\\s+")) {
+            int start = sb.length();
+            sb.append(tok).append(' ');
+            if (tok.toLowerCase(Locale.US).replaceAll("[^a-z0-9']", "").isEmpty()) continue;
+            if (wi < hit.length && !hit[wi]) {
+                sb.setSpan(new ForegroundColorSpan(Ui.RED), start, start + tok.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new StyleSpan(Typeface.BOLD), start, start + tok.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            wi++;
+        }
+        tv.setText(sb);
+        return refW.isEmpty() ? 0 : Math.round(100f * ok / refW.size());
+    }
+
+    // ================================================================ 0) SHADOWING
+
+    private JSONArray shItems;
+    private int shIdx = 0, shBatch = 0, shSum = 0, shCount = 0;
+    private boolean shHide = false;
+
+    private void renderShadow() {
+        int lvl = store.shadowLevel();
+        addText("Seviye " + lvl + "/5 — cümleyi dinle, hemen ardından aynı ritim ve tonla tekrar et. Ortalaman %90'ı geçince seviye yükselir.", 14, Ui.MUTED, false, 0);
+        if (shItems != null && shIdx < shItems.length()) { showShadowItem(); return; }
+        if (shItems != null) { finishShadowSet(); return; }
+        addText("⏳ Cümleler hazırlanıyor…", 15, Ui.MUTED, false, 12);
+        String sys = "You create shadowing practice for a Turkish adult who reads English well (C1) but is weak at speaking. "
+                + "Write 10 natural spoken English sentences that real people say in conversation (giving opinions, telling stories, agreeing/disagreeing, explaining, asking for clarification, small talk). "
+                + "Difficulty: " + SHADOW_LEVEL[lvl - 1] + ". Each sentence should be useful to reuse in the learner's own conversations. "
+                + "Return JSON: {\"items\": [10 objects {\"en\": sentence, \"tr\": natural Turkish translation}]}";
+        ask("sh_" + Store.today() + "_" + lvl + "_" + shBatch, sys, userMsg("Create the set."), 0.9, j -> {
+            shItems = j.optJSONArray("items");
+            shIdx = 0; shSum = 0; shCount = 0;
+            renderStage();
+        }, () -> { Button r = control("Tekrar dene", Ui.ACCENT); r.setOnClickListener(v -> renderStage()); });
+    }
+
+    private void showShadowItem() {
+        JSONObject it = shItems.optJSONObject(shIdx);
+        if (it == null) { shIdx++; renderStage(); return; }
+        final String en = it.optString("en"), tr = it.optString("tr");
+        final float rate = SHADOW_RATE[store.shadowLevel() - 1];
+        String avg = shCount > 0 ? "   •   Ortalama: %" + (shSum / shCount) : "";
+        addText("Cümle " + (shIdx + 1) + " / " + shItems.length() + avg, 16, Ui.TEXT, true, 14);
+
+        LinearLayout c = Ui.column(this);
+        final TextView enTv = Ui.text(this, shHide ? "🙈 Metin gizli (sadece dinle)" : en, 19, shHide ? Ui.MUTED : Ui.TEXT, true);
+        c.addView(enTv);
+        c.addView(Ui.text(this, "🇹🇷 " + tr, 14, Ui.MUTED, false), Ui.matchWrap(this, 6));
+        Button hide = smallBtn(shHide ? "📄 Metni göster" : "🙈 Metni gizle (daha zor)");
+        hide.setOnClickListener(v -> { shHide = !shHide; renderStage(); });
+        c.addView(hide, Ui.matchWrap(this, 6));
+        target.addView(Ui.card(this, c), Ui.matchWrap(this, 8));
+
+        final TextView live = addText("", 16, Ui.TEXT, false, 10);
+        final LinearLayout result = Ui.column(this);
+        target.addView(result, Ui.matchWrap(this, 6));
+
+        Button go = control("▶️ Dinle ve tekrarla", Ui.ACCENT);
+        Button listen = control("🔊 Sadece dinle", Ui.CARD);
+        Button next = control("➡️ Sonraki", Ui.CARD);
+        listen.setOnClickListener(v -> speak(en, rate, null));
+        next.setOnClickListener(v -> { shIdx++; renderStage(); });
+        go.setOnClickListener(v -> {
+            result.removeAllViews();
+            speak(en, rate, () -> record(15 + en.split("\\s+").length, "en-US", live, (said, secs) -> {
+                live.setText("Sen: " + (said.isEmpty() ? "(duyulamadı)" : said));
+                live.setTextColor(Ui.MUTED);
+                TextView ref = Ui.text(this, "", 18, Ui.TEXT, false);
+                int pct = colorMatch(ref, en, said);
+                shSum += pct; shCount++;
+                int col = pct >= 90 ? Ui.GREEN : pct >= 70 ? Ui.AMBER : Ui.RED;
+                result.addView(Ui.text(this, "Doğruluk: %" + pct + (pct >= 90 ? "  👏" : ""), 21, col, true));
+                result.addView(Ui.text(this, "Kırmızı = kaçırdığın kelimeler:", 13, Ui.MUTED, false), Ui.matchWrap(this, 4));
+                result.addView(ref);
+                go.setText("🔁 Tekrar dene");
+                scrollDown();
+            }));
+        });
+    }
+
+    private void finishShadowSet() {
+        int avg = shCount > 0 ? shSum / shCount : 0;
+        int lvl = store.shadowLevel();
+        String msg;
+        if (shCount >= 6 && avg >= 90 && lvl < 5) { store.setShadowLevel(lvl + 1); msg = "🎉 Ortalama %" + avg + " — Seviye " + (lvl + 1) + "'e çıktın!"; }
+        else if (shCount >= 6 && avg < 60 && lvl > 1) { store.setShadowLevel(lvl - 1); msg = "Ortalama %" + avg + " — biraz zorlandın, Seviye " + (lvl - 1) + " ile devam."; }
+        else msg = "Set bitti. Ortalama: %" + avg + (shCount < 6 ? " (seviye değişimi için en az 6 cümle tekrar et)" : "");
+        addText(msg, 18, Ui.GREEN, true, 14);
+        Button again = control("📋 Yeni set", Ui.ACCENT);
+        again.setOnClickListener(v -> { shBatch++; shItems = null; renderStage(); });
+        Button go = control("💬 Sohbete geç", Ui.CARD);
+        go.setOnClickListener(v -> switchStage(1));
+    }
+
+    // ================================================================ 1) SOHBET KOÇU
+
+    private JSONArray chatHistory;
+    private final List<String> userLines = new ArrayList<>();
+    private int chatWords = 0, chatSecs = 0, chatTurn = 0, chatBatch = 0;
+    private String chatTopic;
+    private String lastAiLine = "";
+    private boolean chatBusy = false, chatEnded = false;
+
+    private float chatRate() { return new float[]{0.82f, 0.9f, 0.95f, 1.0f, 1.05f}[store.chatLevel() - 1]; }
+
+    private String chatSystem() {
+        int lvl = store.chatLevel();
+        return "You are a friendly English conversation partner and speaking coach for a Turkish adult who reads English at C1 level but is weak at speaking and wants to become a confident, fluent speaker. "
+                + CHAT_LEVEL[lvl - 1] + " Topic to start with: " + chatTopic + " (you may let the conversation move naturally). "
+                + "Keep your reply short (1-3 sentences, at most about 40 words) in natural spoken English, and ALWAYS end with exactly one open question that invites a longer answer. "
+                + "Build on what the user just said with genuine follow-up questions, like a real person. If the user's answer is very short, encourage them to say more (e.g. ask for an example or a reason). "
+                + "The user's text comes from speech-to-text: ignore punctuation, capitalisation and obvious recognition errors. "
+                + "Return JSON: {\"reply\": your next message, "
+                + "\"fix\": null, or the ONE most important real grammar or word-choice error in the user's last message as {\"said\": the user's words containing the error, \"better\": the natural corrected sentence, \"why_tr\": very short plain Turkish explanation}, "
+                + "\"good_tr\": very short Turkish praise for one specific thing the user did well, or \"\"}. Do not correct tiny style issues; if there is no real error, fix must be null.";
+    }
+
+    private void renderChat() {
+        if (chatHistory == null || chatBox == null) { startChat(); return; }
+        if (chatBox.getParent() != null) ((LinearLayout) chatBox.getParent()).removeView(chatBox);
+        body.addView(chatBox);
+        target = chatBox;
+        rebuildChatControls();
+        scrollDown();
+    }
+
+    private void startChat() {
+        int lvl = store.chatLevel();
+        int day = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
+        String[] topics = CHAT_TOPICS[lvl - 1];
+        chatTopic = topics[(day + chatBatch) % topics.length];
+        chatHistory = new JSONArray();
+        userLines.clear();
+        chatWords = 0; chatSecs = 0; chatTurn = 0; chatEnded = false; lastAiLine = "";
+        body.removeAllViews();
+        chatBox = Ui.column(this);
+        body.addView(chatBox);
+        target = chatBox;
+        addText("Sohbet seviyesi " + lvl + "/5  •  Konu: " + chatTopic, 15, Ui.ACCENT, true, 0);
+        addText("Rahat ol, hata yapmak serbest. Uzun ve tam cümlelerle cevap vermeye çalış. Bir kelimeyi bilmiyorsan \"🇹🇷 Takıldım\"a bas ve Türkçe söyle.", 13, Ui.MUTED, false, 4);
+        try { chatHistory.put(Gemini.msg("user", "(Start the conversation now with a warm greeting and your first question.)")); } catch (Exception ignored) { }
+        askAi();
+    }
+
+    private void askAi() {
+        chatBusy = true;
+        rebuildChatControls();
+        status.setText("💭 Düşünüyor…");
+        ask(null, chatSystem(), chatHistory, 0.8, j -> {
+            chatBusy = false;
+            status.setText("");
+            String reply = j.optString("reply").trim();
+            try { chatHistory.put(Gemini.msg("model", reply)); } catch (Exception ignored) { }
+            JSONObject fix = j.optJSONObject("fix");
+            String good = j.optString("good_tr", "");
+            if (fix != null && !fix.optString("better").isEmpty()) showFix(fix);
+            else if (!good.isEmpty() && chatTurn > 0) addText("👍 " + good, 14, Ui.GREEN, false, 6);
+            addAiBubble(reply);
+            rebuildChatControls();
+            speak(reply, chatRate(), null);
+        }, () -> {
+            chatBusy = false;
+            status.setText("");
+            // Son kullanıcı mesajı yanıtsız kaldıysa tekrar denenebilsin
+            Button r = control("Tekrar dene", Ui.ACCENT);
+            r.setOnClickListener(v -> askAi());
+        });
+    }
+
+    private void addAiBubble(String text) {
+        lastAiLine = text;
+        LinearLayout box = Ui.column(this);
+        box.setBackground(Ui.round(Ui.CARD, Ui.dp(this, 14)));
+        int p = Ui.dp(this, 12);
+        box.setPadding(p, p, p, p);
+        box.addView(Ui.text(this, "Koç  🔊", 12, Ui.MUTED, true));
+        box.addView(Ui.text(this, text, 17, Ui.TEXT, false));
+        box.setOnClickListener(v -> speak(text, chatRate(), null));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 10);
+        lp.rightMargin = Ui.dp(this, 36);
+        target.addView(box, lp);
+        scrollDown();
+    }
+
+    private void addUserBubble(String text) {
+        TextView t = Ui.text(this, text, 16, Ui.TEXT, false);
+        t.setBackground(Ui.round(0xFF1E3A8A, Ui.dp(this, 14)));
+        int p = Ui.dp(this, 12);
+        t.setPadding(p, p, p, p);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 10);
+        lp.leftMargin = Ui.dp(this, 36);
+        lp.gravity = Gravity.END;
+        target.addView(t, lp);
+        scrollDown();
+    }
+
+    /** Tek düzeltme kartı: düzeltilmiş cümleyi dinle ve sesli tekrar et. */
+    private void showFix(JSONObject fix) {
+        final String better = fix.optString("better");
+        LinearLayout c = Ui.column(this);
+        c.addView(Ui.text(this, "✏️ Küçük bir düzeltme", 14, Ui.AMBER, true));
+        c.addView(Ui.text(this, "Sen: " + fix.optString("said"), 14, Ui.MUTED, false), Ui.matchWrap(this, 4));
+        c.addView(Ui.text(this, "✅ " + better, 17, Ui.GREEN, true), Ui.matchWrap(this, 4));
+        c.addView(Ui.text(this, fix.optString("why_tr"), 14, Ui.TEXT, false), Ui.matchWrap(this, 4));
+        final TextView res = Ui.text(this, "", 15, Ui.TEXT, false);
+        Button say = smallBtn("🎤 Doğrusunu sesli söyle");
+        Button hear = smallBtn("🔊 Dinle");
+        hear.setOnClickListener(v -> speak(better, chatRate(), null));
+        say.setOnClickListener(v -> record(15 + better.split("\\s+").length, "en-US", res, (said, secs) -> {
+            int pct = colorMatch(res, better, said);
+            res.append(pct >= 85 ? "\n✅ Harika, doğru söyledin!" : "\n🔁 %" + pct + " — bir kez daha dene.");
+        }));
+        LinearLayout r = Ui.row(this);
+        r.addView(say, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2));
+        r.addView(hear, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        c.addView(r, Ui.matchWrap(this, 6));
+        c.addView(res, Ui.matchWrap(this, 4));
+        target.addView(Ui.card(this, c), Ui.matchWrap(this, 8));
+        store.addPhrase(better, "✏️ " + fix.optString("why_tr"));   // hata defteri
+    }
+
+    private void rebuildChatControls() {
+        controls.removeAllViews();
+        if (stopBtn != null && stopBtn.getParent() != null) ((LinearLayout) stopBtn.getParent()).removeView(stopBtn);
+        if (chatEnded) {
+            Button again = control("💬 Yeni sohbet (başka konu)", Ui.ACCENT);
+            again.setOnClickListener(v -> { chatBatch++; chatHistory = null; renderStage(); });
+            return;
+        }
+        Button talk = control("🎤 Cevapla", Ui.ACCENT);
+        talk.setTextSize(20);
+        LinearLayout r = Ui.row(this);
+        Button help = Ui.button(this, "🇹🇷 Takıldım", Ui.CARD);
+        help.setTextSize(14);
+        Button end = Ui.button(this, "🏁 Bitir ve değerlendir", Ui.CARD);
+        end.setTextSize(14);
+        r.addView(help, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        lp.leftMargin = Ui.dp(this, 6);
+        r.addView(end, lp);
+        controls.addView(r, Ui.matchWrap(this, 4));
+
+        boolean can = !chatBusy && !lastAiLine.isEmpty();
+        talk.setEnabled(can); talk.setAlpha(can ? 1f : 0.4f);
+        help.setEnabled(can); help.setAlpha(can ? 1f : 0.4f);
+        end.setEnabled(!chatBusy); end.setAlpha(chatBusy ? 0.4f : 1f);
+
+        talk.setOnClickListener(v -> {
+            final TextView live = addText("", 16, Ui.TEXT, false, 10);
+            scrollDown();
+            record(90, "en-US", live, (said, secs) -> {
+                target.removeView(live);
+                if (said.isEmpty()) { toast("Seni duyamadım, tekrar dene."); return; }
+                onUserSaid(said, secs);
+            });
+        });
+        help.setOnClickListener(v -> turkishHelp());
+        end.setOnClickListener(v -> endChat());
+    }
+
+    private void onUserSaid(String said, int secs) {
+        chatTurn++;
+        userLines.add(said);
+        chatWords += words(said).size();
+        chatSecs += secs;
+        addUserBubble(said);
+        try { chatHistory.put(Gemini.msg("user", said)); } catch (Exception ignored) { }
+        askAi();
+    }
+
+    /** Takılınca: Türkçe söyle → İngilizcesini gör, sonra kendin söyle. */
+    private void turkishHelp() {
+        final TextView live = addText("", 15, Ui.MUTED, false, 10);
+        addText("🇹🇷 Söylemek istediğini Türkçe söyle…", 14, Ui.ACCENT, true, 2);
+        scrollDown();
+        record(30, "tr-TR", live, (tr, secs) -> {
+            if (tr.isEmpty()) { toast("Duyamadım, tekrar dene."); return; }
+            live.setText("🇹🇷 " + tr);
+            String sys = "Translate what a Turkish learner wants to say into ONE natural spoken English sentence, at a level suitable for conversation level "
+                    + store.chatLevel() + "/5, fitting this conversation. Return JSON: {\"en\": sentence, \"key\": the key word or phrase they were missing, \"key_tr\": its Turkish}";
+            ask(null, sys, userMsg("Conversation so far, last question: " + lastAiLine + "\nThe learner wants to say (Turkish): " + tr), 0.3, j -> {
+                final String en = j.optString("en");
+                LinearLayout c = Ui.column(this);
+                c.addView(Ui.text(this, "💡 Şöyle diyebilirsin:", 13, Ui.ACCENT, true));
+                c.addView(Ui.text(this, en, 17, Ui.TEXT, true), Ui.matchWrap(this, 4));
+                if (!j.optString("key").isEmpty())
+                    c.addView(Ui.text(this, j.optString("key") + " = " + j.optString("key_tr"), 14, Ui.MUTED, false), Ui.matchWrap(this, 4));
+                c.addView(Ui.text(this, "Şimdi 🎤 Cevapla'ya basıp kendin söyle (kendi kelimelerinle devam edebilirsin).", 13, Ui.MUTED, false), Ui.matchWrap(this, 6));
+                Button hear = smallBtn("🔊 Dinle");
+                hear.setOnClickListener(v -> speak(en, chatRate(), null));
+                c.addView(hear, Ui.matchWrap(this, 4));
+                target.addView(Ui.card(this, c), Ui.matchWrap(this, 6));
+                store.addPhrase(j.optString("key").isEmpty() ? en : j.optString("key"),
+                        j.optString("key_tr").isEmpty() ? tr : j.optString("key_tr"));
+                scrollDown();
+            }, null);
+        });
+    }
+
+    private void endChat() {
+        cancelAll();
+        chatEnded = true;
+        rebuildChatControls();
+        if (userLines.size() < 2) {
+            addText("Değerlendirme için en az 2 cevap vermelisin. Yeni bir sohbet başlatabilirsin.", 15, Ui.AMBER, true, 12);
+            scrollDown();
+            return;
+        }
+        final int wpm = chatSecs > 0 ? Math.round(chatWords * 60f / chatSecs) : 0;
+        final int avgLen = Math.round((float) chatWords / userLines.size());
+        StringBuilder t = new StringBuilder();
+        for (String l : userLines) t.append("- ").append(l).append("\n");
+        final TextView wait = addText("📝 Konuşman değerlendiriliyor…", 15, Ui.MUTED, false, 14);
+        scrollDown();
+        String sys = "You are a supportive English speaking coach. Below are a Turkish learner's spoken answers (speech-to-text) from a conversation at level "
+                + store.chatLevel() + "/5. Assess fluency (length and development of answers), grammar, vocabulary range and naturalness. "
+                + "Return JSON: {\"summary_tr\": 2 short, encouraging but honest Turkish sentences, "
+                + "\"top_errors\": [up to 3 recurring mistakes as {\"pattern_tr\": short Turkish name of the mistake, \"wrong\": example from their speech, \"right\": corrected}], "
+                + "\"next_goal_tr\": one concrete Turkish goal for the next session, "
+                + "\"level_advice\": \"up\" if answers were long, clear and mostly correct for this level, \"down\" if they struggled a lot, otherwise \"same\"}";
+        ask(null, sys, userMsg("Answers:\n" + t + "\nAverage answer length: " + avgLen + " words."), 0.3, j -> {
+            target.removeView(wait);
+            store.addWpm(wpm);
+            int lvl = store.chatLevel();
+            String adv = j.optString("level_advice", "same");
+            String lvlMsg = "";
+            if ("up".equals(adv) && lvl < 5) { store.setChatLevel(lvl + 1); lvlMsg = "🎉 Sohbet seviyen " + (lvl + 1) + "/5 oldu!"; }
+            else if ("down".equals(adv) && lvl > 1) { store.setChatLevel(lvl - 1); lvlMsg = "Bir sonraki sohbet biraz daha kolay olacak (seviye " + (lvl - 1) + "/5)."; }
+
+            LinearLayout c = Ui.column(this);
+            c.addView(Ui.text(this, "📊 Bu sohbet", 18, Ui.TEXT, true));
+            c.addView(Ui.text(this, "⏩ Hız: " + wpm + " kelime/dk   •   Ortalama cevap: " + avgLen + " kelime", 14, Ui.ACCENT, true), Ui.matchWrap(this, 4));
+            c.addView(Ui.text(this, j.optString("summary_tr"), 15, Ui.TEXT, false), Ui.matchWrap(this, 6));
+            if (!lvlMsg.isEmpty()) c.addView(Ui.text(this, lvlMsg, 15, Ui.GREEN, true), Ui.matchWrap(this, 6));
+            target.addView(Ui.card(this, c), Ui.matchWrap(this, 14));
+
+            JSONArray errs = j.optJSONArray("top_errors");
+            if (errs != null && errs.length() > 0) {
+                addText("🔁 Sık yaptığın hatalar", 17, Ui.TEXT, true, 14);
+                for (int i = 0; i < errs.length(); i++) {
+                    JSONObject o = errs.optJSONObject(i);
+                    if (o == null) continue;
+                    LinearLayout e = Ui.column(this);
+                    e.addView(Ui.text(this, o.optString("pattern_tr"), 15, Ui.AMBER, true));
+                    e.addView(Ui.text(this, "❌ " + o.optString("wrong"), 14, Ui.MUTED, false), Ui.matchWrap(this, 4));
+                    e.addView(Ui.text(this, "✅ " + o.optString("right"), 15, Ui.GREEN, false), Ui.matchWrap(this, 2));
+                    target.addView(Ui.card(this, e), Ui.matchWrap(this, 8));
+                }
+            }
+            if (!j.optString("next_goal_tr").isEmpty())
+                addText("🎯 Sonraki hedef: " + j.optString("next_goal_tr"), 15, Ui.ACCENT, true, 12);
+            scrollDown();
+        }, () -> {
+            target.removeView(wait);
+            Button r = control("Değerlendirmeyi tekrar dene", Ui.ACCENT);
+            r.setOnClickListener(v -> { chatEnded = false; endChat(); });
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (rec != null) rec.destroy();
+        if (tts != null) { tts.stop(); tts.shutdown(); }
+        bg.shutdownNow();
+        super.onDestroy();
+    }
+}

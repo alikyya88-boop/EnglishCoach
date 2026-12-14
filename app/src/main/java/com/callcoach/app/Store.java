@@ -1,0 +1,162 @@
+package com.callcoach.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Locale;
+
+/** Ayarlar, kalıp defteri ve görüşme geçmişi (telefonda saklanır). */
+public class Store {
+    private final SharedPreferences p;
+
+    public Store(Context c) {
+        p = c.getSharedPreferences("callcoach", Context.MODE_PRIVATE);
+    }
+
+    public String apiKey() { return p.getString("apiKey", "").trim(); }
+    public String model() {
+        String m = p.getString("model", "").trim();
+        return m.isEmpty() ? "gemini-2.5-flash" : m;
+    }
+    public int accent() { return p.getInt("accent", 0); }
+    public float speed() { return p.getFloat("speed", 1.0f); }
+    public boolean hideText() { return p.getBoolean("hideText", false); }
+
+    public void save(String key, String model, int accent, float speed, boolean hideText) {
+        p.edit().putString("apiKey", key).putString("model", model)
+                .putInt("accent", accent).putFloat("speed", speed)
+                .putBoolean("hideText", hideText).apply();
+    }
+
+    public static final String[] ACCENT_NAMES = {
+            "Amerikan (US)", "İngiliz (UK)", "Avustralya", "Hint (India)", "Her çağrıda karışık"};
+
+    /** Seçilen aksana göre konuşma dili. Karışık modda rastgele. */
+    public Locale accentLocale() {
+        int a = accent();
+        if (a == 4) a = (int) (Math.random() * 4);
+        switch (a) {
+            case 1: return Locale.UK;
+            case 2: return new Locale("en", "AU");
+            case 3: return new Locale("en", "IN");
+            default: return Locale.US;
+        }
+    }
+
+    // ---- Kalıp defteri ----
+    public JSONArray phrases() {
+        try { return new JSONArray(p.getString("phrases", "[]")); }
+        catch (Exception e) { return new JSONArray(); }
+    }
+
+    public boolean addPhrase(String phrase, String meaning) {
+        JSONArray a = phrases();
+        try {
+            for (int i = 0; i < a.length(); i++)
+                if (a.getJSONObject(i).optString("phrase").equalsIgnoreCase(phrase)) return false;
+            a.put(new JSONObject().put("phrase", phrase).put("meaning", meaning));
+        } catch (Exception e) { return false; }
+        p.edit().putString("phrases", a.toString()).apply();
+        return true;
+    }
+
+    public void removePhrase(int index) {
+        JSONArray a = phrases();
+        a.remove(index);
+        p.edit().putString("phrases", a.toString()).apply();
+    }
+
+    // ---- Günlük program (hafta içi 40 dk) ----
+    public static final String SPEAK = "speak", READ = "read", LISTEN = "listen";
+
+    // Konuşmanın iki bölümü: Shadowing 7 dk, Sohbet koçu 13 dk
+    public static final String S_REPEAT = "s_shadow", S_INTERVIEW = "s_chat";
+
+    public static int goalSeconds(String part) {
+        switch (part) {
+            case SPEAK: return 20 * 60;
+            case S_REPEAT: return 7 * 60;
+            case S_INTERVIEW: return 13 * 60;
+            default: return 10 * 60;   // okuma, dinleme
+        }
+    }
+
+    public static String dateKey(java.util.Calendar c) {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(c.getTime());
+    }
+
+    public static String today() { return dateKey(java.util.Calendar.getInstance()); }
+
+    public int seconds(String date, String part) { return p.getInt("t_" + date + "_" + part, 0); }
+
+    public void addSeconds(String part, int secs) {
+        if (secs <= 0) return;
+        String k = "t_" + today() + "_" + part;
+        p.edit().putInt(k, p.getInt(k, 0) + secs).apply();
+    }
+
+    public boolean partDone(String date, String part) { return seconds(date, part) >= goalSeconds(part); }
+
+    public boolean dayDone(String date) {
+        return partDone(date, SPEAK) && partDone(date, READ) && partDone(date, LISTEN);
+    }
+
+    public static boolean weekend(java.util.Calendar c) {
+        int d = c.get(java.util.Calendar.DAY_OF_WEEK);
+        return d == java.util.Calendar.SATURDAY || d == java.util.Calendar.SUNDAY;
+    }
+
+    /** Arka arkaya tamamlanan hafta içi gün sayısı (hafta sonu seriyi bozmaz). */
+    public int streak() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        if (!dayDone(dateKey(c))) c.add(java.util.Calendar.DAY_OF_MONTH, -1);
+        int n = 0;
+        for (int i = 0; i < 400; i++) {
+            if (!weekend(c)) {
+                if (dayDone(dateKey(c))) n++; else break;
+            }
+            c.add(java.util.Calendar.DAY_OF_MONTH, -1);
+        }
+        return n;
+    }
+
+    // Günün okuma/dinleme metni bir kez üretilir, tekrar açınca aynısı gelir
+    public String cache(String key) { return p.getString("c_" + key, null); }
+    public void putCache(String key, String value) {
+        SharedPreferences.Editor e = p.edit();
+        for (String k : p.getAll().keySet())          // eski günlerin metinlerini sil
+            if (k.startsWith("c_") && !k.contains(today())) e.remove(k);
+        e.putString("c_" + key, value).apply();
+    }
+
+    // ---- Konuşma seviyeleri (1–5) ve konuşma hızı ----
+    public int shadowLevel() { return p.getInt("shadowLevel", 1); }
+    public int chatLevel() { return p.getInt("chatLevel", 1); }
+    public void setShadowLevel(int l) { p.edit().putInt("shadowLevel", Math.max(1, Math.min(5, l))).apply(); }
+    public void setChatLevel(int l) { p.edit().putInt("chatLevel", Math.max(1, Math.min(5, l))).apply(); }
+
+    /** Bir sohbet oturumunun ortalama konuşma hızı (kelime/dakika). Son 30 oturum tutulur. */
+    public void addWpm(int wpm) {
+        String s = p.getString("wpm", "");
+        s = s.isEmpty() ? String.valueOf(wpm) : s + "," + wpm;
+        if (s.split(",").length > 30) s = s.substring(s.indexOf(',') + 1);
+        p.edit().putString("wpm", s).apply();
+    }
+
+    public String wpmTrend() {
+        String s = p.getString("wpm", "");
+        if (s.isEmpty()) return "henüz yok";
+        String[] a = s.split(",");
+        int first = Integer.parseInt(a[0]), last = Integer.parseInt(a[a.length - 1]);
+        return a.length == 1 ? last + " kelime/dk" : last + " kelime/dk (ilk: " + first + ")";
+    }
+
+    public String progressText() {
+        return "🔥 Seri: " + streak() + " gün\n"
+                + "🗣 Shadowing seviyesi: " + shadowLevel() + "/5   •   Sohbet seviyesi: " + chatLevel() + "/5\n"
+                + "⏩ Konuşma hızın: " + wpmTrend();
+    }
+}
