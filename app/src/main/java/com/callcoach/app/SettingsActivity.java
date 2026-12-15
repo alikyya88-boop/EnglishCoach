@@ -70,7 +70,7 @@ public class SettingsActivity extends Activity {
         root.addView(hide, Ui.matchWrap(this, 18));
 
         root.addView(Ui.text(this, "Model (gelişmiş — boş bırakabilirsin)", 16, Ui.TEXT, true), Ui.matchWrap(this, 18));
-        EditText model = field(s.model(), "gemini-2.5-flash");
+        EditText model = field(s.model(), Store.DEFAULT_MODEL);
         root.addView(model, Ui.matchWrap(this, 4));
         root.addView(Ui.text(this, "Google modeli kaldırırsa hata alırsın; o zaman buraya güncel model adını yaz (ör. aistudio.google.com'da görünen 'flash' model).", 13, Ui.MUTED, false));
 

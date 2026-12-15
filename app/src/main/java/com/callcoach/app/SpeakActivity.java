@@ -97,7 +97,7 @@ public class SpeakActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         store = new Store(this);
-        ai = new Gemini(store.apiKey(), store.model());
+        ai = new Gemini(store);
 
         LinearLayout root = Ui.column(this);
         root.setBackgroundColor(Ui.BG);

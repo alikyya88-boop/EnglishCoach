@@ -81,7 +81,7 @@ public class StudyActivity extends Activity {
         mode = getIntent().getStringExtra("mode");
         if (mode == null) mode = Store.READ;
         store = new Store(this);
-        ai = new Gemini(store.apiKey(), store.model());
+        ai = new Gemini(store);
 
         sv = new ScrollView(this);
         LinearLayout root = Ui.column(this);

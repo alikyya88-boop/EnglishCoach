@@ -13,11 +13,20 @@ import java.nio.charset.StandardCharsets;
 
 /** Google Gemini API ile konuşur. Arka planda (ana iş parçacığı dışında) çağrılmalı. */
 public class Gemini {
-    private final String key, model;
+    private final String key;
+    private String model;
+    private Store store;
+    private boolean switched = false;
 
     public Gemini(String key, String model) {
         this.key = key;
         this.model = model;
+    }
+
+    /** Ayarlardaki anahtar ve modelle; Google bir model kapatıp yenisini önerirse ona geçer ve kaydeder. */
+    public Gemini(Store store) {
+        this(store.apiKey(), store.model());
+        this.store = store;
     }
 
     /**
@@ -30,7 +39,9 @@ public class Gemini {
         body.put("systemInstruction", new JSONObject().put("parts",
                 new JSONArray().put(new JSONObject().put("text", system))));
         body.put("contents", contents);
-        JSONObject cfg = new JSONObject().put("temperature", temperature);
+        // Gemini 3.x modelleri temperature ayarını artık kabul etmiyor; sadece eski modellerde gönder
+        JSONObject cfg = new JSONObject();
+        if (model.startsWith("gemini-1") || model.startsWith("gemini-2")) cfg.put("temperature", temperature);
         if (json) cfg.put("responseMimeType", "application/json");
         body.put("generationConfig", cfg);
 
@@ -48,6 +59,19 @@ public class Gemini {
         }
         int code = c.getResponseCode();
         String resp = read(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        if (code == 404 && !switched) {
+            // "...use models/<yeni-model>..." önerisi varsa bir kez o modelle tekrar dene
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("models/([A-Za-z0-9._-]+)").matcher(resp);
+            String suggestion = null;
+            while (m.find()) if (!m.group(1).equals(model)) suggestion = m.group(1).replaceAll("[.]+$", "");
+            if (suggestion == null && !model.equals(Store.DEFAULT_MODEL)) suggestion = Store.DEFAULT_MODEL;
+            if (suggestion != null) {
+                switched = true;
+                model = suggestion;
+                if (store != null) store.setModel(suggestion);
+                return generate(system, contents, json, temperature);
+            }
+        }
         if (code >= 400) {
             String msg = resp;
             try { msg = new JSONObject(resp).getJSONObject("error").optString("message", resp); }

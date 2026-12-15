@@ -17,10 +17,16 @@ public class Store {
     }
 
     public String apiKey() { return p.getString("apiKey", "").trim(); }
+    public static final String DEFAULT_MODEL = "gemini-3.5-flash-lite";
+
     public String model() {
         String m = p.getString("model", "").trim();
-        return m.isEmpty() ? "gemini-2.5-flash" : m;
+        // Kapatılan eski modeller (2.x) otomatik olarak yenisine geçer
+        if (m.isEmpty() || m.startsWith("gemini-2") || m.startsWith("gemini-1")) return DEFAULT_MODEL;
+        return m;
     }
+
+    public void setModel(String m) { p.edit().putString("model", m).apply(); }
     public int accent() { return p.getInt("accent", 0); }
     public float speed() { return p.getFloat("speed", 1.0f); }
     public boolean hideText() { return p.getBoolean("hideText", false); }
