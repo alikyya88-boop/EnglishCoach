@@ -255,6 +255,8 @@ public class SpeakActivity extends Activity {
     private TextView recLive;
 
     private boolean heard = false, dialogPending = false;
+    private String lastPartial = "";
+    private boolean recSingle = false;  // kısa kayıtlar (tekrar, düzeltme): ilk cümleden sonra bitir   // bazı telefonlarda kesin sonuç boş gelir; ara sonucu sakla
     private int lastError = 0, failCount = 0;
 
     private final Runnable recTimeout = this::requestStop;
@@ -305,6 +307,8 @@ public class SpeakActivity extends Activity {
         }
         heard = false;
         lastError = 0;
+        lastPartial = "";
+        recSingle = maxSec <= 45;
         recBuf = new StringBuilder();
         recDone = done;
         recLive = live;
@@ -394,6 +398,7 @@ public class SpeakActivity extends Activity {
         status.setText("");
         showStopButton(false);
         int secs = (int) Math.max(1, (System.currentTimeMillis() - recStart) / 1000);
+        flushPartial();
         String text = recBuf.toString().trim();
         if (text.isEmpty() && !heard) {
             failCount++;
@@ -444,6 +449,12 @@ public class SpeakActivity extends Activity {
         if (!on && stopBtn.getParent() != null) controls.removeView(stopBtn);
     }
 
+    private void flushPartial() {
+        if (lastPartial == null || lastPartial.isEmpty() || recBuf == null) return;
+        recBuf.append(recBuf.length() > 0 ? " " : "").append(lastPartial);
+        lastPartial = "";
+    }
+
     private boolean timeLeft() { return System.currentTimeMillis() < recEnd - 1000; }
 
     private final RecognitionListener listener = new RecognitionListener() {
@@ -459,8 +470,8 @@ public class SpeakActivity extends Activity {
         @Override public void onPartialResults(Bundle r) {
             if (!recActive || recLive == null) return;
             ArrayList<String> m = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-            String part = (m != null && !m.isEmpty()) ? m.get(0) : "";
-            if (!part.isEmpty()) heard = true;
+            String part = (m != null && !m.isEmpty() && m.get(0) != null) ? m.get(0).trim() : "";
+            if (!part.isEmpty()) { heard = true; lastPartial = part; }
             recLive.setText((recBuf + " " + part).trim());
             recLive.setTextColor(Ui.TEXT);
         }
@@ -468,16 +479,20 @@ public class SpeakActivity extends Activity {
         @Override public void onResults(Bundle r) {
             if (!recActive) return;
             ArrayList<String> m = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-            if (m != null && !m.isEmpty() && !m.get(0).trim().isEmpty())
-                recBuf.append(recBuf.length() > 0 ? " " : "").append(m.get(0).trim());
+            String best = (m != null && !m.isEmpty() && m.get(0) != null) ? m.get(0).trim() : "";
+            if (!best.isEmpty()) { lastPartial = best; heard = true; }
+            flushPartial();   // kesin sonuç boşsa son ara sonucu kullan
             if (recLive != null) recLive.setText(recBuf.toString());
+            if (recSingle && recBuf.length() > 0) { deliver(); return; }
             if (!recStopping && timeLeft()) startRec(); else deliver();
         }
 
         @Override public void onError(int error) {
             if (!recActive) return;
             lastError = error;
+            flushPartial();   // hata gelse de o ana kadar duyulanı kaybetme
             boolean silent = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
+            if (recSingle && recBuf.length() > 0) { deliver(); return; }
             if (!recStopping && timeLeft() && (silent || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
                 ui.postDelayed(() -> { if (recActive && !recStopping) startRec(); }, 250);
                 return;
