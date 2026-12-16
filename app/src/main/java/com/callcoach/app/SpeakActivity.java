@@ -198,7 +198,7 @@ public class SpeakActivity extends Activity {
         flush();
         ui.removeCallbacks(tick);
         if (dialogPending) { super.onPause(); return; }   // Google ses penceresi açık: kaydı bozma
-        if (recActive || afterSpeak != null) interrupted = true;
+        if (recActive || afterSpeak != null || azRec != null) interrupted = true;
         cancelAll();
         super.onPause();
     }
@@ -383,6 +383,7 @@ public class SpeakActivity extends Activity {
     }
 
     private void requestStop() {
+        if (azRec != null) { azRec.stop(); return; }
         if (!recActive || recStopping) return;
         recStopping = true;
         try { rec.stopListening(); } catch (Exception ignored) { }
@@ -416,6 +417,7 @@ public class SpeakActivity extends Activity {
     }
 
     private void cancelRecording() {
+        if (azRec != null) { azToken++; azRec.stop(); azRec = null; }
         recActive = false;
         recStopping = false;
         recDone = null;
@@ -625,7 +627,9 @@ public class SpeakActivity extends Activity {
 
     private void renderShadow() {
         int lvl = store.shadowLevel();
-        addText("Seviye " + lvl + "/5 — cümleyi dinle, hemen ardından aynı ritim ve tonla tekrar et. Ortalaman %90'ı geçince seviye yükselir.", 14, Ui.MUTED, false, 0);
+        addText("Seviye " + lvl + "/5 — cümleyi dinle, hemen ardından aynı ritim ve tonla tekrar et. "
+                + (store.hasAzure() ? "🎯 Telaffuz ölçümü açık (Azure). Ortalaman 85'i geçince seviye yükselir."
+                                    : "Ortalaman %90'ı geçince seviye yükselir. (Gerçek telaffuz puanı için Ayarlar'dan Azure anahtarı ekleyebilirsin.)"), 14, Ui.MUTED, false, 0);
         if (shItems != null && shIdx < shItems.length()) { showShadowItem(); return; }
         if (shItems != null) { finishShadowSet(); return; }
         addText("⏳ Cümleler hazırlanıyor…", 15, Ui.MUTED, false, 12);
@@ -668,12 +672,13 @@ public class SpeakActivity extends Activity {
         next.setOnClickListener(v -> { shIdx++; renderStage(); });
         go.setOnClickListener(v -> {
             result.removeAllViews();
+            if (store.hasAzure()) { speak(en, rate, () -> azureRecord(en, live, result, go)); return; }
             speak(en, rate, () -> record(15 + en.split("\\s+").length, "en-US", live, (said, secs) -> {
                 live.setText("Sen: " + (said.isEmpty() ? "(duyulamadı)" : said));
                 live.setTextColor(Ui.MUTED);
                 TextView ref = Ui.text(this, "", 18, Ui.TEXT, false);
                 int pct = colorMatch(ref, en, said);
-                shSum += pct; shCount++;
+                shSum += pct; shCount++; shAzure = false;
                 int col = pct >= 90 ? Ui.GREEN : pct >= 70 ? Ui.AMBER : Ui.RED;
                 result.addView(Ui.text(this, "Doğruluk: %" + pct + (pct >= 90 ? "  👏" : ""), 21, col, true));
                 result.addView(Ui.text(this, "Kırmızı = kaçırdığın kelimeler:", 13, Ui.MUTED, false), Ui.matchWrap(this, 4));
@@ -684,11 +689,146 @@ public class SpeakActivity extends Activity {
         });
     }
 
+    // ---------------------------------------------------------------- Azure ile telaffuz ölçümü
+
+    private Azure.Recorder azRec;
+    private int azToken = 0;
+    private boolean shAzure = false;
+
+    private void azureRecord(String en, TextView live, LinearLayout result, Button go) {
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+            toast("Önce mikrofon iznini ver, sonra tekrar dene.");
+            return;
+        }
+        if (tts != null) tts.stop();
+        afterSpeak = null;
+        live.setText("🎤 Şimdi konuş!");
+        live.setTextColor(Ui.GREEN);
+        showStopButton(true);
+        final int token = ++azToken;
+        final int myStage = stage;
+        azRec = new Azure.Recorder();
+        azRec.start(25, new Azure.Listener() {
+            @Override public void onSpeechStart() {
+                if (token == azToken) { live.setText("🎤 Dinliyorum… bitince sus ya da ⏹'e bas"); }
+            }
+            @Override public void onDone(byte[] pcm, boolean heard) {
+                if (token != azToken || stage != myStage || isFinishing()) return;
+                azRec = null;
+                showStopButton(false);
+                go.setText("🔁 Tekrar dene");
+                if (!heard || pcm.length < 16000) {
+                    live.setText("Ses algılanmadı — \"Şimdi konuş!\" yazısını görünce biraz daha yüksek sesle söyle.");
+                    live.setTextColor(Ui.AMBER);
+                    return;
+                }
+                live.setText("📝 Telaffuzun değerlendiriliyor…");
+                live.setTextColor(Ui.MUTED);
+                final String key = store.azureKey(), region = store.azureRegion();
+                bg.execute(() -> {
+                    try {
+                        JSONObject nb = Azure.assess(key, region, pcm, en);
+                        ui.post(() -> { if (token == azToken && stage == myStage) showAzureResult(nb, en, live, result); });
+                    } catch (Exception e) {
+                        ui.post(() -> {
+                            if (token != azToken || stage != myStage) return;
+                            live.setText("⚠️ " + e.getMessage());
+                            live.setTextColor(Ui.AMBER);
+                        });
+                    }
+                });
+            }
+        }, ui);
+    }
+
+    private void showAzureResult(JSONObject nb, String en, TextView live, LinearLayout result) {
+        if (nb == null) {
+            live.setText("Konuşman anlaşılamadı, tekrar dene.");
+            live.setTextColor(Ui.AMBER);
+            return;
+        }
+        JSONObject sc = Azure.scores(nb);
+        int pron = (int) Math.round(sc.optDouble("PronScore", sc.optDouble("AccuracyScore", 0)));
+        shSum += pron; shCount++; shAzure = true;
+        live.setText("Sen: " + nb.optString("Display", nb.optString("Lexical")));
+        live.setTextColor(Ui.MUTED);
+
+        int col = pron >= 80 ? Ui.GREEN : pron >= 60 ? Ui.AMBER : Ui.RED;
+        result.addView(Ui.text(this, "Telaffuz puanı: " + pron + "/100" + (pron >= 85 ? "  👏" : ""), 21, col, true));
+        StringBuilder parts = new StringBuilder();
+        addScore(parts, "Doğruluk", sc.optDouble("AccuracyScore", Double.NaN));
+        addScore(parts, "Akıcılık", sc.optDouble("FluencyScore", Double.NaN));
+        addScore(parts, "Tamlık", sc.optDouble("CompletenessScore", Double.NaN));
+        addScore(parts, "Tonlama", sc.optDouble("ProsodyScore", Double.NaN));
+        result.addView(Ui.text(this, parts.toString(), 14, Ui.TEXT, false), Ui.matchWrap(this, 2));
+
+        // Kelime kelime: renk = doğruluk; dokununca o kelimedeki seslerin puanı
+        final TextView detail = Ui.text(this, "", 15, Ui.TEXT, false);
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        StringBuilder weak = new StringBuilder();
+        JSONArray words = nb.optJSONArray("Words");
+        if (words != null) for (int i = 0; i < words.length(); i++) {
+            JSONObject w = words.optJSONObject(i);
+            if (w == null) continue;
+            JSONObject ws = Azure.scores(w);
+            final String word = w.optString("Word");
+            String err = ws.optString("ErrorType", "None");
+            if ("Insertion".equals(err)) continue;          // fazladan söylenen kelime
+            double acc = ws.optDouble("AccuracyScore", 0);
+            int wc = "Omission".equals(err) ? Ui.MUTED : acc >= 80 ? Ui.GREEN : acc >= 60 ? Ui.AMBER : Ui.RED;
+            int st = sb.length();
+            sb.append(word);
+            final StringBuilder ph = new StringBuilder();
+            JSONArray phs = w.optJSONArray("Phonemes");
+            if (phs != null) for (int k = 0; k < phs.length(); k++) {
+                JSONObject p = phs.optJSONObject(k);
+                if (p == null) continue;
+                double pa = Azure.scores(p).optDouble("AccuracyScore", 0);
+                String sym = p.optString("Phoneme");
+                ph.append(ph.length() > 0 ? "   " : "").append("/").append(sym).append("/ ").append(Math.round(pa));
+                if (pa < 60 && !"Omission".equals(err) && weak.length() < 120)
+                    weak.append(weak.length() > 0 ? ",  " : "").append("/").append(sym).append("/ (").append(word).append(")");
+            }
+            final String info = "Omission".equals(err) ? word + " — bu kelimeyi atladın."
+                    : word + " — " + Math.round(acc) + "/100" + (ph.length() > 0 ? "\nSesler:  " + ph : "");
+            final int fwc = wc;
+            sb.setSpan(new android.text.style.ClickableSpan() {
+                @Override public void onClick(View v) {
+                    detail.setText("🔍 " + info);
+                    speak(word, 0.85f, null);
+                }
+                @Override public void updateDrawState(android.text.TextPaint ds) { ds.setColor(fwc); ds.setUnderlineText(false); }
+            }, st, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new StyleSpan(Typeface.BOLD), st, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if ("Omission".equals(err))
+                sb.setSpan(new android.text.style.StrikethroughSpan(), st, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.append("  ");
+        }
+        TextView wordsTv = Ui.text(this, "", 20, Ui.TEXT, false);
+        wordsTv.setText(sb, TextView.BufferType.SPANNABLE);
+        wordsTv.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+        wordsTv.setHighlightColor(android.graphics.Color.TRANSPARENT);
+        result.addView(Ui.text(this, "Yeşil iyi • Sarı orta • Kırmızı zayıf • Gri çizili: atladın. Kelimeye dokun → hangi seste zorlandığını gör.", 12, Ui.MUTED, false), Ui.matchWrap(this, 8));
+        result.addView(wordsTv, Ui.matchWrap(this, 4));
+        result.addView(detail, Ui.matchWrap(this, 4));
+        if (weak.length() > 0)
+            result.addView(Ui.text(this, "🎯 Zorlandığın sesler: " + weak, 15, Ui.AMBER, true), Ui.matchWrap(this, 8));
+        scrollDown();
+    }
+
+    private static void addScore(StringBuilder b, String name, double v) {
+        if (Double.isNaN(v)) return;
+        b.append(b.length() > 0 ? "   •   " : "").append(name).append(" ").append(Math.round(v));
+    }
+
     private void finishShadowSet() {
         int avg = shCount > 0 ? shSum / shCount : 0;
         int lvl = store.shadowLevel();
         String msg;
-        if (shCount >= 6 && avg >= 90 && lvl < 5) { store.setShadowLevel(lvl + 1); msg = "🎉 Ortalama %" + avg + " — Seviye " + (lvl + 1) + "'e çıktın!"; }
+        int upAt = shAzure ? 85 : 90;   // Azure telaffuz puanı daha sıkı
+        if (shCount >= 6 && avg >= upAt && lvl < 5) { store.setShadowLevel(lvl + 1); msg = "🎉 Ortalama %" + avg + " — Seviye " + (lvl + 1) + "'e çıktın!"; }
         else if (shCount >= 6 && avg < 60 && lvl > 1) { store.setShadowLevel(lvl - 1); msg = "Ortalama %" + avg + " — biraz zorlandın, Seviye " + (lvl - 1) + " ile devam."; }
         else msg = "Set bitti. Ortalama: %" + avg + (shCount < 6 ? " (seviye değişimi için en az 6 cümle tekrar et)" : "");
         addText(msg, 18, Ui.GREEN, true, 14);

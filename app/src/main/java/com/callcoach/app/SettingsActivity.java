@@ -75,6 +75,18 @@ public class SettingsActivity extends Activity {
         dialog.setChecked(s.useVoiceDialog());
         root.addView(dialog, Ui.matchWrap(this, 10));
 
+        root.addView(Ui.text(this, "Telaffuz ölçümü — Azure (isteğe bağlı)", 16, Ui.TEXT, true), Ui.matchWrap(this, 22));
+        root.addView(Ui.text(this, "Doldurursan Shadowing'de her kelimenin ve sesin telaffuzu ayrı puanlanır. Ücretsiz katman (F0): ayda 5 saat. Azure portalında bir \"Speech\" kaynağı oluştur, \"Keys and Endpoint\" sayfasından KEY 1 ve Location/Region değerini buraya yaz.", 13, Ui.MUTED, false));
+        Button az = Ui.button(this, "🔑 Azure portalını aç", Ui.CARD);
+        az.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices"))));
+        root.addView(az, Ui.matchWrap(this, 8));
+        EditText azKey = field(s.azureKey(), "Azure Speech KEY 1");
+        azKey.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        root.addView(azKey, Ui.matchWrap(this, 8));
+        EditText azRegion = field(s.hasAzure() ? s.azureRegion() : "", "Bölge (ör. westeurope)");
+        root.addView(azRegion, Ui.matchWrap(this, 4));
+
         root.addView(Ui.text(this, "Model (gelişmiş — boş bırakabilirsin)", 16, Ui.TEXT, true), Ui.matchWrap(this, 18));
         EditText model = field(s.model(), Store.DEFAULT_MODEL);
         root.addView(model, Ui.matchWrap(this, 4));
@@ -87,6 +99,7 @@ public class SettingsActivity extends Activity {
                     SPEEDS[Math.max(0, speed.getCheckedRadioButtonId() - 200)],
                     hide.isChecked());
             s.setUseVoiceDialog(dialog.isChecked());
+            s.setAzure(azKey.getText().toString(), azRegion.getText().toString());
             Toast.makeText(this, "Kaydedildi", Toast.LENGTH_SHORT).show();
             finish();
         });

@@ -28,6 +28,12 @@ public class Store {
 
     public void setModel(String m) { p.edit().putString("model", m).apply(); }
 
+    // ---- Azure telaffuz ölçümü (isteğe bağlı) ----
+    public String azureKey() { return p.getString("azKey", "").trim(); }
+    public String azureRegion() { String r = p.getString("azRegion", "").trim(); return r.isEmpty() ? "westeurope" : r; }
+    public boolean hasAzure() { return !azureKey().isEmpty(); }
+    public void setAzure(String key, String region) { p.edit().putString("azKey", key.trim()).putString("azRegion", region.trim()).apply(); }
+
     /** true: konuşma tanımada Google'ın ses penceresi kullanılır (arka plan tanıma çalışmayan telefonlar için). */
     public boolean useVoiceDialog() { return p.getBoolean("voiceDialog", false); }
     public void setUseVoiceDialog(boolean v) { p.edit().putBoolean("voiceDialog", v).apply(); }
