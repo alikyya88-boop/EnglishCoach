@@ -69,6 +69,12 @@ public class SettingsActivity extends Activity {
         hide.setChecked(s.hideText());
         root.addView(hide, Ui.matchWrap(this, 18));
 
+        CheckBox dialog = new CheckBox(this);
+        dialog.setText("Konuşmada Google ses penceresini kullan (sesin algılanmıyorsa aç)");
+        dialog.setTextColor(Ui.TEXT);
+        dialog.setChecked(s.useVoiceDialog());
+        root.addView(dialog, Ui.matchWrap(this, 10));
+
         root.addView(Ui.text(this, "Model (gelişmiş — boş bırakabilirsin)", 16, Ui.TEXT, true), Ui.matchWrap(this, 18));
         EditText model = field(s.model(), Store.DEFAULT_MODEL);
         root.addView(model, Ui.matchWrap(this, 4));
@@ -80,6 +86,7 @@ public class SettingsActivity extends Activity {
                     accent.getCheckedRadioButtonId() - 100,
                     SPEEDS[Math.max(0, speed.getCheckedRadioButtonId() - 200)],
                     hide.isChecked());
+            s.setUseVoiceDialog(dialog.isChecked());
             Toast.makeText(this, "Kaydedildi", Toast.LENGTH_SHORT).show();
             finish();
         });

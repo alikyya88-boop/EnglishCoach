@@ -197,6 +197,7 @@ public class SpeakActivity extends Activity {
     @Override protected void onPause() {
         flush();
         ui.removeCallbacks(tick);
+        if (dialogPending) { super.onPause(); return; }   // Google ses penceresi açık: kaydı bozma
         if (recActive || afterSpeak != null) interrupted = true;
         cancelAll();
         super.onPause();
@@ -253,6 +254,9 @@ public class SpeakActivity extends Activity {
     private Done recDone;
     private TextView recLive;
 
+    private boolean heard = false, dialogPending = false;
+    private int lastError = 0, failCount = 0;
+
     private final Runnable recTimeout = this::requestStop;
     private final Runnable recSafety = this::deliver;
 
@@ -270,10 +274,33 @@ public class SpeakActivity extends Activity {
         }
         if (tts != null) tts.stop();
         afterSpeak = null;
+
+        // Yedek yol: Google'ın kendi ses penceresi (bazı telefonlarda arka plan tanıma çalışmıyor)
+        if (store.useVoiceDialog()) {
+            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+            i.putExtra(RecognizerIntent.EXTRA_PROMPT, "tr-TR".equals(lang) ? "Türkçe konuş" : "Speak now");
+            recDone = done;
+            recLive = live;
+            recStart = System.currentTimeMillis();
+            try {
+                dialogPending = true;
+                startActivityForResult(i, 77);
+                return;
+            } catch (Exception e) {
+                dialogPending = false;
+                store.setUseVoiceDialog(false);
+                toast("Google ses penceresi açılamadı, normal yönteme dönüldü.");
+            }
+        }
+
         if (rec == null) {
-            rec = SpeechRecognizer.createSpeechRecognizer(this);
+            rec = createRecognizer();
             rec.setRecognitionListener(listener);
         }
+        heard = false;
+        lastError = 0;
         recBuf = new StringBuilder();
         recDone = done;
         recLive = live;
@@ -283,9 +310,41 @@ public class SpeakActivity extends Activity {
         recStart = System.currentTimeMillis();
         recEnd = recStart + maxSec * 1000L;
         ui.postDelayed(recTimeout, maxSec * 1000L);
-        if (recLive != null) { recLive.setText("…"); recLive.setTextColor(Ui.MUTED); }
+        if (recLive != null) { recLive.setText("⏳ Mikrofon hazırlanıyor…"); recLive.setTextColor(Ui.MUTED); }
         showStopButton(true);
-        startRec();
+        ui.postDelayed(() -> { if (recActive) startRec(); }, 300);   // hoparlör sesi bitsin
+    }
+
+    /** Telefonda varsa Google'ın ses tanıma servisini seç (bazı markaların kendi servisi boş döner). */
+    private SpeechRecognizer createRecognizer() {
+        try {
+            List<android.content.pm.ResolveInfo> list = getPackageManager().queryIntentServices(
+                    new Intent(android.speech.RecognitionService.SERVICE_INTERFACE), 0);
+            String[] prefer = {"com.google.android.googlequicksearchbox", "com.google.android.tts", "com.google.android.as"};
+            for (String pkg : prefer)
+                for (android.content.pm.ResolveInfo ri : list)
+                    if (ri.serviceInfo != null && pkg.equals(ri.serviceInfo.packageName))
+                        return SpeechRecognizer.createSpeechRecognizer(this,
+                                new android.content.ComponentName(ri.serviceInfo.packageName, ri.serviceInfo.name));
+        } catch (Exception ignored) { }
+        return SpeechRecognizer.createSpeechRecognizer(this);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != 77) return;
+        dialogPending = false;
+        String text = "";
+        if (resultCode == RESULT_OK && data != null) {
+            ArrayList<String> m = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (m != null && !m.isEmpty()) text = m.get(0).trim();
+        }
+        if (recLive != null) recLive.setText(text);
+        int secs = (int) Math.max(1, (System.currentTimeMillis() - recStart) / 1000);
+        Done d = recDone;
+        recDone = null;
+        if (d != null) d.on(text, secs);
     }
 
     private void startRec() {
@@ -314,9 +373,20 @@ public class SpeakActivity extends Activity {
         status.setText("");
         showStopButton(false);
         int secs = (int) Math.max(1, (System.currentTimeMillis() - recStart) / 1000);
+        String text = recBuf.toString().trim();
+        if (text.isEmpty() && !heard) {
+            failCount++;
+            if (failCount >= 2 && !store.useVoiceDialog()) {
+                store.setUseVoiceDialog(true);
+                if (rec != null) { rec.destroy(); rec = null; }
+                toast("Telefonun ses tanıması sesi alamıyor. Google ses penceresine geçildi — tekrar dene.");
+            } else {
+                toast("Ses algılanmadı" + (lastError != 0 ? " (kod " + lastError + ")" : "") + ". \"Şimdi konuş!\" yazısını görünce konuş.");
+            }
+        } else if (!text.isEmpty()) failCount = 0;
         Done d = recDone;
         recDone = null;
-        if (d != null) d.on(recBuf.toString().trim(), secs);
+        if (d != null) d.on(text, secs);
     }
 
     private void cancelRecording() {
@@ -356,8 +426,10 @@ public class SpeakActivity extends Activity {
     private boolean timeLeft() { return System.currentTimeMillis() < recEnd - 1000; }
 
     private final RecognitionListener listener = new RecognitionListener() {
-        @Override public void onReadyForSpeech(Bundle params) { }
-        @Override public void onBeginningOfSpeech() { }
+        @Override public void onReadyForSpeech(Bundle params) {
+            if (recActive && recLive != null && recBuf.length() == 0) { recLive.setText("🎤 Şimdi konuş!"); recLive.setTextColor(Ui.GREEN); }
+        }
+        @Override public void onBeginningOfSpeech() { heard = true; }
         @Override public void onRmsChanged(float rmsdB) { }
         @Override public void onBufferReceived(byte[] buffer) { }
         @Override public void onEndOfSpeech() { }
@@ -367,6 +439,7 @@ public class SpeakActivity extends Activity {
             if (!recActive || recLive == null) return;
             ArrayList<String> m = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             String part = (m != null && !m.isEmpty()) ? m.get(0) : "";
+            if (!part.isEmpty()) heard = true;
             recLive.setText((recBuf + " " + part).trim());
             recLive.setTextColor(Ui.TEXT);
         }
@@ -382,6 +455,7 @@ public class SpeakActivity extends Activity {
 
         @Override public void onError(int error) {
             if (!recActive) return;
+            lastError = error;
             boolean silent = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
             if (!recStopping && timeLeft() && (silent || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
                 ui.postDelayed(() -> { if (recActive && !recStopping) startRec(); }, 250);
