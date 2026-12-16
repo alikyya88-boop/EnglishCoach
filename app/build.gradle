@@ -7,8 +7,20 @@ android {
         applicationId 'com.callcoach.app'
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName '1.1'
+    }
+    // Sabit imza: her derleme aynı anahtarla imzalanır, böylece telefonda "Güncelle" çalışır
+    signingConfigs {
+        fixed {
+            storeFile file('englishcoach.jks')
+            storePassword 'englishcoach'
+            keyAlias 'englishcoach'
+            keyPassword 'englishcoach'
+        }
+    }
+    buildTypes {
+        debug { signingConfig signingConfigs.fixed }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
