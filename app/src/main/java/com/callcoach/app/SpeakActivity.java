@@ -261,7 +261,10 @@ public class SpeakActivity extends Activity {
     private final Runnable recSafety = this::deliver;
 
     /** maxSec saniye dinler; sessizlikte kesilirse kendini yeniden başlatır (uzun cevaplar için). */
-    private void record(int maxSec, String lang, TextView live, Done done) {
+    private void record(int maxSec, String lang, TextView live, Done done) { record(maxSec, lang, live, done, null); }
+
+    /** hint: Google ses penceresi açıkken üstte gösterilecek metin (pencere ekrandaki yazıyı kapattığı için). */
+    private void record(int maxSec, String lang, TextView live, Done done, String hint) {
         if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
@@ -287,6 +290,7 @@ public class SpeakActivity extends Activity {
             try {
                 dialogPending = true;
                 startActivityForResult(i, 77);
+                if (hint != null && !hint.isEmpty()) showHint(hint);
                 return;
             } catch (Exception e) {
                 dialogPending = false;
@@ -330,11 +334,28 @@ public class SpeakActivity extends Activity {
         return SpeechRecognizer.createSpeechRecognizer(this);
     }
 
+    private Toast hintToast;
+
+    /** Metni Google penceresinin üstünde ~10 sn göster (Toast pencerelerin üstünde görünür). */
+    private void showHint(String text) {
+        final String msg = "🗣 " + text;
+        for (int k = 0; k < 3; k++) {
+            ui.postDelayed(() -> {
+                if (!dialogPending) return;
+                if (hintToast != null) hintToast.cancel();
+                hintToast = Toast.makeText(this, msg, Toast.LENGTH_LONG);
+                hintToast.setGravity(android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL, 0, Ui.dp(this, 70));
+                hintToast.show();
+            }, k * 3400L);
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != 77) return;
         dialogPending = false;
+        if (hintToast != null) hintToast.cancel();
         String text = "";
         if (resultCode == RESULT_OK && data != null) {
             ArrayList<String> m = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
@@ -644,7 +665,7 @@ public class SpeakActivity extends Activity {
                 result.addView(ref);
                 go.setText("🔁 Tekrar dene");
                 scrollDown();
-            }));
+            }, shHide ? null : en));
         });
     }
 
@@ -781,7 +802,7 @@ public class SpeakActivity extends Activity {
         say.setOnClickListener(v -> record(15 + better.split("\\s+").length, "en-US", res, (said, secs) -> {
             int pct = colorMatch(res, better, said);
             res.append(pct >= 85 ? "\n✅ Harika, doğru söyledin!" : "\n🔁 %" + pct + " — bir kez daha dene.");
-        }));
+        }, better));
         LinearLayout r = Ui.row(this);
         r.addView(say, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2));
         r.addView(hear, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -824,7 +845,7 @@ public class SpeakActivity extends Activity {
                 target.removeView(live);
                 if (said.isEmpty()) { toast("Seni duyamadım, tekrar dene."); return; }
                 onUserSaid(said, secs);
-            });
+            }, lastAiLine);
         });
         help.setOnClickListener(v -> turkishHelp());
         end.setOnClickListener(v -> endChat());
