@@ -10,13 +10,21 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
-/** Google Gemini API ile konuşur. Arka planda (ana iş parçacığı dışında) çağrılmalı. */
+/**
+ * Google Gemini API ile konuşur. Arka planda (ana iş parçacığı dışında) çağrılmalı.
+ * - Model yoğunsa (503/500) birkaç kez bekleyip tekrar dener, sonra hesabında açık olan başka bir "flash" modele geçer.
+ * - Model kapatıldıysa (404) Google'ın önerdiği modele kalıcı olarak geçer.
+ */
 public class Gemini {
     private final String key;
     private String model;
     private Store store;
     private boolean switched = false;
+
+    private static List<String> modelCache;   // hesabın kullanabildiği modeller (bir kez sorulur)
 
     public Gemini(String key, String model) {
         this.key = key;
@@ -29,24 +37,131 @@ public class Gemini {
         this.store = store;
     }
 
+    static class HttpError extends Exception {
+        final int code; final String body;
+        HttpError(int code, String body, String msg) { super(msg); this.code = code; this.body = body; }
+    }
+
     /**
      * @param system   sistem talimatı
      * @param contents [{role:"user"|"model", parts:[{text}]}]
      * @param json     cevap JSON olarak mı istensin
      */
     public String generate(String system, JSONArray contents, boolean json, double temperature) throws Exception {
+        HttpError last = null;
+
+        // 1) Asıl model: yoğunsa 2 sn ve 6 sn bekleyip tekrar dene
+        long[] waits = {0, 2000, 6000};
+        for (long w : waits) {
+            if (w > 0) Thread.sleep(w);
+            try {
+                return call(model, system, contents, json, temperature);
+            } catch (HttpError e) {
+                last = e;
+                if (e.code == 404 && !switched) {
+                    String sug = suggestion(e.body);
+                    if (sug != null) {
+                        switched = true;
+                        model = sug;
+                        if (store != null) store.setModel(sug);
+                        return generate(system, contents, json, temperature);
+                    }
+                }
+                if (!busy(e.code)) throw friendly(e);
+            }
+        }
+
+        // 2) Hâlâ yoğun: hesabın kullanabildiği başka bir flash modeli dene (kalıcı değil)
+        for (String alt : fallbacks()) {
+            try {
+                return call(alt, system, contents, json, temperature);
+            } catch (HttpError e) {
+                last = e;
+                if (!busy(e.code) && e.code != 404 && e.code != 400) throw friendly(e);
+            }
+        }
+        throw new Exception("Google'ın yapay zekâ servisi şu an çok yoğun. 1–2 dakika sonra \"Tekrar dene\"ye bas."
+                + (last != null ? "\n(" + last.code + ")" : ""));
+    }
+
+    private static boolean busy(int code) { return code == 503 || code == 500 || code == 502 || code == 504; }
+
+    private Exception friendly(HttpError e) {
+        String msg = e.getMessage();
+        if (e.code == 400 || e.code == 403) msg = "API anahtarı veya model adı hatalı olabilir.\n" + msg;
+        if (e.code == 429) msg = "Günlük/dakikalık kullanım sınırı doldu, biraz bekleyip tekrar dene.\n" + msg;
+        return new Exception("Hata " + e.code + ": " + msg);
+    }
+
+    private String suggestion(String resp) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("models/([A-Za-z0-9._-]+)").matcher(resp);
+        String s = null;
+        while (m.find()) if (!m.group(1).equals(model)) s = m.group(1).replaceAll("[.]+$", "");
+        if (s == null && !model.equals(Store.DEFAULT_MODEL)) s = Store.DEFAULT_MODEL;
+        return s;
+    }
+
+    /** Yedek modeller: hesabın listesinden metin üretebilen "flash" modeller (en fazla 3). */
+    private List<String> fallbacks() {
+        List<String> out = new ArrayList<>();
+        try {
+            if (modelCache == null) modelCache = listModels();
+            // Önce "lite" olmayan flash modeller, sonra diğer flash modeller
+            for (int pass = 0; pass < 2 && out.size() < 3; pass++)
+                for (String m : modelCache) {
+                    if (out.size() >= 3) break;
+                    if (m.equals(model) || out.contains(m)) continue;
+                    boolean lite = m.contains("lite");
+                    if (pass == 0 && lite) continue;
+                    out.add(m);
+                }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private List<String> listModels() throws Exception {
+        URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200");
+        HttpURLConnection c = (HttpURLConnection) url.openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
+        c.setRequestProperty("x-goog-api-key", key);
+        int code = c.getResponseCode();
+        String resp = read(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        List<String> out = new ArrayList<>();
+        if (code >= 400) return out;
+        JSONArray arr = new JSONObject(resp).optJSONArray("models");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject m = arr.optJSONObject(i);
+            if (m == null) continue;
+            String name = m.optString("name").replace("models/", "");
+            JSONArray methods = m.optJSONArray("supportedGenerationMethods");
+            boolean gen = methods != null && methods.toString().contains("generateContent");
+            String low = name.toLowerCase();
+            if (!gen || !low.contains("flash")) continue;
+            if (low.contains("tts") || low.contains("image") || low.contains("audio") || low.contains("live")
+                    || low.contains("embed") || low.contains("thinking") || low.startsWith("gemini-1")
+                    || low.startsWith("gemini-2")) continue;
+            out.add(name);
+        }
+        // Yeni sürümler önce (isim sırası tersten)
+        java.util.Collections.sort(out, java.util.Collections.reverseOrder());
+        return out;
+    }
+
+    private String call(String useModel, String system, JSONArray contents, boolean json, double temperature) throws Exception {
         JSONObject body = new JSONObject();
         body.put("systemInstruction", new JSONObject().put("parts",
                 new JSONArray().put(new JSONObject().put("text", system))));
         body.put("contents", contents);
         // Gemini 3.x modelleri temperature ayarını artık kabul etmiyor; sadece eski modellerde gönder
         JSONObject cfg = new JSONObject();
-        if (model.startsWith("gemini-1") || model.startsWith("gemini-2")) cfg.put("temperature", temperature);
+        if (useModel.startsWith("gemini-1") || useModel.startsWith("gemini-2")) cfg.put("temperature", temperature);
         if (json) cfg.put("responseMimeType", "application/json");
         body.put("generationConfig", cfg);
 
         URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/"
-                + URLEncoder.encode(model, "UTF-8") + ":generateContent");
+                + URLEncoder.encode(useModel, "UTF-8") + ":generateContent");
         HttpURLConnection c = (HttpURLConnection) url.openConnection();
         c.setRequestMethod("POST");
         c.setConnectTimeout(20000);
@@ -59,26 +174,11 @@ public class Gemini {
         }
         int code = c.getResponseCode();
         String resp = read(code >= 400 ? c.getErrorStream() : c.getInputStream());
-        if (code == 404 && !switched) {
-            // "...use models/<yeni-model>..." önerisi varsa bir kez o modelle tekrar dene
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("models/([A-Za-z0-9._-]+)").matcher(resp);
-            String suggestion = null;
-            while (m.find()) if (!m.group(1).equals(model)) suggestion = m.group(1).replaceAll("[.]+$", "");
-            if (suggestion == null && !model.equals(Store.DEFAULT_MODEL)) suggestion = Store.DEFAULT_MODEL;
-            if (suggestion != null) {
-                switched = true;
-                model = suggestion;
-                if (store != null) store.setModel(suggestion);
-                return generate(system, contents, json, temperature);
-            }
-        }
         if (code >= 400) {
             String msg = resp;
             try { msg = new JSONObject(resp).getJSONObject("error").optString("message", resp); }
             catch (Exception ignored) { }
-            if (code == 400 || code == 403) msg = "API anahtarı veya model adı hatalı olabilir.\n" + msg;
-            if (code == 429) msg = "Kullanım sınırı doldu, biraz bekleyip tekrar dene.\n" + msg;
-            throw new Exception("Hata " + code + ": " + msg);
+            throw new HttpError(code, resp, msg);
         }
         JSONObject r = new JSONObject(resp);
         JSONArray parts = r.getJSONArray("candidates").getJSONObject(0)
