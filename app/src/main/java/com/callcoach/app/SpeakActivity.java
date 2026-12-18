@@ -837,7 +837,7 @@ public class SpeakActivity extends Activity {
 
     private JSONArray chatHistory;
     private final List<String> userLines = new ArrayList<>();
-    private int chatWords = 0, chatSecs = 0, chatTurn = 0, chatBatch = 0;
+    private int chatWords = 0, chatSecs = 0, chatTurn = 0, chatBatch = 0, helpUsed = 0;
     private String chatTopic;
     private String lastAiLine = "";
     private boolean chatBusy = false, chatEnded = false;
@@ -872,13 +872,13 @@ public class SpeakActivity extends Activity {
         chatTopic = topics[(day + chatBatch) % topics.length];
         chatHistory = new JSONArray();
         userLines.clear();
-        chatWords = 0; chatSecs = 0; chatTurn = 0; chatEnded = false; lastAiLine = "";
+        chatWords = 0; chatSecs = 0; chatTurn = 0; chatEnded = false; lastAiLine = ""; helpUsed = 0;
         body.removeAllViews();
         chatBox = Ui.column(this);
         body.addView(chatBox);
         target = chatBox;
         addText("Sohbet seviyesi " + lvl + "/5  •  Konu: " + chatTopic, 15, Ui.ACCENT, true, 0);
-        addText("Rahat ol, hata yapmak serbest. Uzun ve tam cümlelerle cevap vermeye çalış. Bir kelimeyi bilmiyorsan \"🇹🇷 Takıldım\"a bas ve Türkçe söyle.", 13, Ui.MUTED, false, 4);
+        addText("Rahat ol, hata yapmak serbest. Uzun ve tam cümlelerle cevap vermeye çalış. Ne diyeceğini bulamazsan \"💡 Takıldım\"a bas: örnek bir cevap çıkar, onu sesli söylersin.", 13, Ui.MUTED, false, 4);
         try { chatHistory.put(Gemini.msg("user", "(Start the conversation now with a warm greeting and your first question.)")); } catch (Exception ignored) { }
         askAi();
     }
@@ -973,7 +973,7 @@ public class SpeakActivity extends Activity {
         Button talk = control("🎤 Cevapla", Ui.ACCENT);
         talk.setTextSize(20);
         LinearLayout r = Ui.row(this);
-        Button help = Ui.button(this, "🇹🇷 Takıldım", Ui.CARD);
+        Button help = Ui.button(this, "💡 Takıldım", Ui.CARD);
         help.setTextSize(14);
         Button end = Ui.button(this, "🏁 Bitir ve değerlendir", Ui.CARD);
         end.setTextSize(14);
@@ -997,7 +997,7 @@ public class SpeakActivity extends Activity {
                 onUserSaid(said, secs);
             }, lastAiLine);
         });
-        help.setOnClickListener(v -> turkishHelp());
+        help.setOnClickListener(v -> suggestAnswer());
         end.setOnClickListener(v -> endChat());
     }
 
@@ -1012,6 +1012,63 @@ public class SpeakActivity extends Activity {
     }
 
     /** Takılınca: Türkçe söyle → İngilizcesini gör, sonra kendin söyle. */
+    /** Takıldım: koçun son sorusuna seviyeye uygun hazır bir İngilizce cevap öner; kullanıcı onu sesli söyler. */
+    private void suggestAnswer() {
+        if (chatBusy || lastAiLine.isEmpty()) return;
+        final TextView wait = addText("💡 Örnek cevap hazırlanıyor…", 14, Ui.MUTED, false, 10);
+        scrollDown();
+        JSONArray ctx = new JSONArray();
+        try {
+            for (int i = 0; i < chatHistory.length(); i++) ctx.put(chatHistory.get(i));
+            ctx.put(Gemini.msg("user", "(I am stuck. Suggest what I could answer to your last question.)"));
+        } catch (Exception ignored) { }
+        String sys = "You help a Turkish learner (reads English at C1, weak at speaking) who is stuck in a spoken conversation at level "
+                + store.chatLevel() + "/5. Write a natural, spoken-style answer to the coach's LAST question, in the first person, as the learner would say it. "
+                + "Make it a good model: 2-4 sentences (about 25-55 words), a clear answer plus one reason or example, using natural everyday phrases, contractions and simple linking words. "
+                + "Keep it believable and general (no rare facts). Return JSON: {\"answer\": the English answer, \"tr\": its Turkish translation, "
+                + "\"phrases\": [2-3 objects {\"en\": a useful chunk from the answer, \"tr\": Turkish}]}";
+        ask(null, sys, ctx, 0.7, j -> {
+            target.removeView(wait);
+            final String en = j.optString("answer").trim();
+            if (en.isEmpty()) { toast("Örnek cevap alınamadı, tekrar dene."); return; }
+            LinearLayout c = Ui.column(this);
+            c.addView(Ui.text(this, "💡 Şöyle cevap verebilirsin:", 13, Ui.ACCENT, true));
+            c.addView(Ui.text(this, en, 18, Ui.TEXT, true), Ui.matchWrap(this, 4));
+            c.addView(Ui.text(this, "🇹🇷 " + j.optString("tr"), 14, Ui.MUTED, false), Ui.matchWrap(this, 4));
+            JSONArray ph = j.optJSONArray("phrases");
+            if (ph != null) for (int i = 0; i < ph.length(); i++) {
+                JSONObject o = ph.optJSONObject(i);
+                if (o == null) continue;
+                c.addView(Ui.text(this, "• " + o.optString("en") + " = " + o.optString("tr"), 14, Ui.TEXT, false), Ui.matchWrap(this, 2));
+                store.addPhrase(o.optString("en"), o.optString("tr"));
+            }
+            c.addView(Ui.text(this, "Önce dinle, sonra \"🎤 Bunu söyle\"ye bas ve cevabı kendi sesinle söyle. İstersen değiştirerek söyleyebilirsin.", 13, Ui.MUTED, false), Ui.matchWrap(this, 6));
+            final TextView res = Ui.text(this, "", 15, Ui.TEXT, false);
+            Button hear = smallBtn("🔊 Dinle");
+            Button say = smallBtn("🎤 Bunu söyle");
+            hear.setOnClickListener(v -> speak(en, chatRate(), null));
+            say.setOnClickListener(v -> record(60, "en-US", res, (said, secs) -> {
+                if (said.isEmpty()) { toast("Seni duyamadım, tekrar dene."); return; }
+                int pct = colorMatch(res, en, said);
+                res.append("\n" + (pct >= 80 ? "✅ Çok iyi! (%" + pct + ")" : "👍 %" + pct + " — sohbete devam ediyoruz."));
+                say.setEnabled(false); say.setAlpha(0.4f);
+                helpUsed++;
+                onUserSaid(said, secs);   // söylediğin cevap sohbete gider
+            }, en));
+            LinearLayout r = Ui.row(this);
+            r.addView(hear, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            r.addView(say, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2));
+            c.addView(r, Ui.matchWrap(this, 6));
+            c.addView(res, Ui.matchWrap(this, 4));
+            Button tr = smallBtn("🇹🇷 Kendi fikrimi Türkçe söyleyeyim");
+            tr.setOnClickListener(v -> turkishHelp());
+            c.addView(tr, Ui.matchWrap(this, 4));
+            target.addView(Ui.card(this, c), Ui.matchWrap(this, 8));
+            scrollDown();
+            speak(en, chatRate(), null);
+        }, () -> target.removeView(wait));
+    }
+
     private void turkishHelp() {
         final TextView live = addText("", 15, Ui.MUTED, false, 10);
         addText("🇹🇷 Söylemek istediğini Türkçe söyle…", 14, Ui.ACCENT, true, 2);
@@ -1061,7 +1118,8 @@ public class SpeakActivity extends Activity {
                 + "\"top_errors\": [up to 3 recurring mistakes as {\"pattern_tr\": short Turkish name of the mistake, \"wrong\": example from their speech, \"right\": corrected}], "
                 + "\"next_goal_tr\": one concrete Turkish goal for the next session, "
                 + "\"level_advice\": \"up\" if answers were long, clear and mostly correct for this level, \"down\" if they struggled a lot, otherwise \"same\"}";
-        ask(null, sys, userMsg("Answers:\n" + t + "\nAverage answer length: " + avgLen + " words."), 0.3, j -> {
+        ask(null, sys, userMsg("Answers:\n" + t + "\nAverage answer length: " + avgLen + " words."
+                + (helpUsed > 0 ? "\nNote: in " + helpUsed + " of these answers the learner repeated a suggested model answer, so do NOT recommend a level up unless their own answers were also strong." : "")), 0.3, j -> {
             target.removeView(wait);
             store.addWpm(wpm);
             int lvl = store.chatLevel();
