@@ -432,18 +432,38 @@ public class SpeakActivity extends Activity {
     private Button stopBtn;
 
     /** Kayıt sırasında alttaki düğmelerin yerine büyük bir ⏹ düğmesi göster. */
+    private TextView liveBig;   // konuşurken söylenenler: alttaki sabit alanda büyük ve net
+
     private void showStopButton(boolean on) {
         if (stopBtn == null) {
             stopBtn = Ui.button(this, "⏹ Bitirdim", Ui.RED);
             stopBtn.setTextSize(18);
             stopBtn.setOnClickListener(v -> requestStop());
         }
+        if (liveBig == null) {
+            liveBig = Ui.text(this, "", 21, Ui.TEXT, true);
+            liveBig.setBackground(Ui.round(0xFF1E3A8A, Ui.dp(this, 14)));
+            int p = Ui.dp(this, 14);
+            liveBig.setPadding(p, p, p, p);
+            liveBig.setMaxLines(5);
+            liveBig.setEllipsize(android.text.TextUtils.TruncateAt.START);   // uzunsa sonu görünsün
+        }
         for (int i = 0; i < controls.getChildCount(); i++) {
             View c = controls.getChildAt(i);
-            if (c != stopBtn) c.setVisibility(on ? View.GONE : View.VISIBLE);
+            if (c != stopBtn && c != liveBig) c.setVisibility(on ? View.GONE : View.VISIBLE);
         }
-        if (on && stopBtn.getParent() == null) controls.addView(stopBtn, Ui.matchWrap(this, 4));
-        if (!on && stopBtn.getParent() != null) controls.removeView(stopBtn);
+        if (on) {
+            liveBig.setText("🎤 …");
+            if (liveBig.getParent() == null) controls.addView(liveBig, 0, Ui.matchWrap(this, 4));
+            if (stopBtn.getParent() == null) controls.addView(stopBtn, Ui.matchWrap(this, 6));
+        } else {
+            if (liveBig.getParent() != null) ((LinearLayout) liveBig.getParent()).removeView(liveBig);
+            if (stopBtn.getParent() != null) ((LinearLayout) stopBtn.getParent()).removeView(stopBtn);
+        }
+    }
+
+    private void setLive(String t) {
+        if (liveBig != null && liveBig.getParent() != null) liveBig.setText(t.isEmpty() ? "🎤 …" : t);
     }
 
     private void flushPartial() {
@@ -456,6 +476,7 @@ public class SpeakActivity extends Activity {
 
     private final RecognitionListener listener = new RecognitionListener() {
         @Override public void onReadyForSpeech(Bundle params) {
+            if (recActive && recBuf.length() == 0) setLive("🎤 Şimdi konuş!");
             if (recActive && recLive != null && recBuf.length() == 0) { recLive.setText("🎤 Şimdi konuş!"); recLive.setTextColor(Ui.GREEN); }
         }
         @Override public void onBeginningOfSpeech() { heard = true; }
@@ -470,6 +491,7 @@ public class SpeakActivity extends Activity {
             String part = (m != null && !m.isEmpty() && m.get(0) != null) ? m.get(0).trim() : "";
             if (!part.isEmpty()) { heard = true; lastPartial = part; }
             recLive.setText((recBuf + " " + part).trim());
+            setLive((recBuf + " " + part).trim());
             recLive.setTextColor(Ui.TEXT);
         }
 
@@ -480,6 +502,7 @@ public class SpeakActivity extends Activity {
             if (!best.isEmpty()) { lastPartial = best; heard = true; }
             flushPartial();   // kesin sonuç boşsa son ara sonucu kullan
             if (recLive != null) recLive.setText(recBuf.toString());
+            setLive(recBuf.toString());
             if (recSingle && recBuf.length() > 0) { deliver(); return; }
             if (!recStopping && timeLeft()) startRec(); else deliver();
         }
@@ -702,12 +725,13 @@ public class SpeakActivity extends Activity {
         live.setText("🎤 Şimdi konuş!");
         live.setTextColor(Ui.GREEN);
         showStopButton(true);
+        setLive("🎤 Şimdi konuş!");
         final int token = ++azToken;
         final int myStage = stage;
         azRec = new Azure.Recorder();
         azRec.start(25, new Azure.Listener() {
             @Override public void onSpeechStart() {
-                if (token == azToken) { live.setText("🎤 Dinliyorum… bitince sus ya da ⏹'e bas"); }
+                if (token == azToken) { live.setText("🎤 Dinliyorum… bitince sus ya da ⏹'e bas"); setLive("🎤 Dinliyorum…"); }
             }
             @Override public void onDone(byte[] pcm, boolean heard) {
                 if (token != azToken || stage != myStage || isFinishing()) return;
@@ -1039,8 +1063,7 @@ public class SpeakActivity extends Activity {
             if (ph != null) for (int i = 0; i < ph.length(); i++) {
                 JSONObject o = ph.optJSONObject(i);
                 if (o == null) continue;
-                c.addView(Ui.text(this, "• " + o.optString("en") + " = " + o.optString("tr"), 14, Ui.TEXT, false), Ui.matchWrap(this, 2));
-                store.addPhrase(o.optString("en"), o.optString("tr"));
+                store.addPhrase(o.optString("en"), o.optString("tr"));   // ekranda gösterme, sadece deftere ekle
             }
             c.addView(Ui.text(this, "Önce dinle, sonra \"🎤 Bunu söyle\"ye bas ve cevabı kendi sesinle söyle. İstersen değiştirerek söyleyebilirsin.", 13, Ui.MUTED, false), Ui.matchWrap(this, 6));
             final TextView res = Ui.text(this, "", 15, Ui.TEXT, false);
