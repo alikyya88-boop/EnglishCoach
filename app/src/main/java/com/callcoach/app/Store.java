@@ -35,8 +35,8 @@ public class Store {
     public void setAzure(String key, String region) { p.edit().putString("azKey", key.trim()).putString("azRegion", region.trim()).apply(); }
 
     /** true: konuşma tanımada Google'ın ses penceresi kullanılır (arka plan tanıma çalışmayan telefonlar için). */
-    public boolean useVoiceDialog() { return p.getBoolean("voiceDialog", false); }
-    public void setUseVoiceDialog(boolean v) { p.edit().putBoolean("voiceDialog", v).apply(); }
+    public boolean useVoiceDialog() { return p.getBoolean("voiceDialog2", false); }
+    public void setUseVoiceDialog(boolean v) { p.edit().putBoolean("voiceDialog2", v).apply(); }
     public int accent() { return p.getInt("accent", 0); }
     public float speed() { return p.getFloat("speed", 1.0f); }
     public boolean hideText() { return p.getBoolean("hideText", false); }

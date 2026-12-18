@@ -403,13 +403,8 @@ public class SpeakActivity extends Activity {
         String text = recBuf.toString().trim();
         if (text.isEmpty() && !heard) {
             failCount++;
-            if (failCount >= 2 && !store.useVoiceDialog()) {
-                store.setUseVoiceDialog(true);
-                if (rec != null) { rec.destroy(); rec = null; }
-                toast("Telefonun ses tanıması sesi alamıyor. Google ses penceresine geçildi — tekrar dene.");
-            } else {
-                toast("Ses algılanmadı" + (lastError != 0 ? " (kod " + lastError + ")" : "") + ". \"Şimdi konuş!\" yazısını görünce konuş.");
-            }
+            // Otomatik olarak Google penceresine GEÇME (pencere cümleyi kapatıyor); sadece uyar
+            toast("Ses algılanmadı" + (lastError != 0 ? " (kod " + lastError + ")" : "") + ". Yeşil \"Şimdi konuş!\" yazısını görünce konuş.");
         } else if (!text.isEmpty()) failCount = 0;
         Done d = recDone;
         recDone = null;
