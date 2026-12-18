@@ -932,15 +932,79 @@ public class SpeakActivity extends Activity {
         });
     }
 
+    // ---------------------------------------------------------------- Dokununca çeviri
+
+    private static final java.util.regex.Pattern WORD = java.util.regex.Pattern.compile("[A-Za-z][A-Za-z'’-]*");
+    private final java.util.HashMap<String, String> trCache = new java.util.HashMap<>();
+    private final java.util.HashMap<String, String> wordCache = new java.util.HashMap<>();
+
+    /** Metni kelimeleri dokunulabilir şekilde ekler; altına (gizli) çeviri satırı koyar. */
+    private void tappable(LinearLayout parent, String text, float size, int color, boolean bold, String knownTr) {
+        if (knownTr != null && !knownTr.isEmpty()) trCache.put(text, knownTr);
+        TextView tv = Ui.text(this, "", size, color, bold);
+        final TextView detail = Ui.text(this, "", 15, Ui.TEXT, false);
+        detail.setBackground(Ui.round(0xFF0F172A, Ui.dp(this, 10)));
+        int p = Ui.dp(this, 10);
+        detail.setPadding(p, p, p, p);
+        detail.setVisibility(View.GONE);
+        detail.setOnClickListener(v -> detail.setVisibility(View.GONE));
+        SpannableStringBuilder sb = new SpannableStringBuilder(text);
+        java.util.regex.Matcher m = WORD.matcher(text);
+        while (m.find()) {
+            final String w = m.group();
+            sb.setSpan(new android.text.style.ClickableSpan() {
+                @Override public void onClick(View v) { showMeaning(w, text, detail); }
+                @Override public void updateDrawState(android.text.TextPaint ds) { ds.setColor(color); ds.setUnderlineText(false); }
+            }, m.start(), m.end(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        tv.setText(sb, TextView.BufferType.SPANNABLE);
+        tv.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+        tv.setHighlightColor(android.graphics.Color.TRANSPARENT);
+        parent.addView(tv, Ui.matchWrap(this, 4));
+        parent.addView(detail, Ui.matchWrap(this, 6));
+    }
+
+    private void showMeaning(String word, String sentence, TextView detail) {
+        detail.setTag(word);
+        detail.setVisibility(View.VISIBLE);
+        final String wKey = word.toLowerCase(Locale.US) + "|" + sentence.hashCode();
+        renderMeaning(detail, word, wordCache.get(wKey), trCache.get(sentence));
+        if (wordCache.get(wKey) != null && trCache.get(sentence) != null) return;
+        final boolean needTr = trCache.get(sentence) == null;
+        String sys = "You are an English-Turkish dictionary for a C1 learner. Give the Turkish meaning of the English word AS USED in the sentence "
+                + "(if it is part of a phrasal verb or idiom there, give the whole expression)"
+                + (needTr ? ", and a natural Turkish translation of the whole sentence" : "")
+                + ". Return JSON: {\"word\": \"<English word or expression> — <short Turkish meaning>\"" + (needTr ? ", \"sentence_tr\": string" : "") + "}";
+        final int myStage = stage;
+        bg.execute(() -> {
+            try {
+                JSONObject j = new JSONObject(clean(ai.generate(sys, userMsg("Word: " + word + "\nSentence: " + sentence), true, 0.2)));
+                ui.post(() -> {
+                    if (!j.optString("word").isEmpty()) wordCache.put(wKey, j.optString("word"));
+                    if (!j.optString("sentence_tr").isEmpty()) trCache.put(sentence, j.optString("sentence_tr"));
+                    if (stage == myStage && word.equals(detail.getTag()))
+                        renderMeaning(detail, word, wordCache.get(wKey), trCache.get(sentence));
+                });
+            } catch (Exception e) {
+                ui.post(() -> { if (word.equals(detail.getTag())) detail.setText("⚠️ Anlam alınamadı, tekrar dokun."); });
+            }
+        });
+    }
+
+    private void renderMeaning(TextView detail, String word, String wm, String tr) {
+        detail.setText("🔤 " + (wm == null ? word + " — …" : wm) + "\n🇹🇷 " + (tr == null ? "…" : tr));
+    }
+
     private void addAiBubble(String text) {
         lastAiLine = text;
         LinearLayout box = Ui.column(this);
         box.setBackground(Ui.round(Ui.CARD, Ui.dp(this, 14)));
         int p = Ui.dp(this, 12);
         box.setPadding(p, p, p, p);
-        box.addView(Ui.text(this, "Koç  🔊", 12, Ui.MUTED, true));
-        box.addView(Ui.text(this, text, 17, Ui.TEXT, false));
-        box.setOnClickListener(v -> speak(text, chatRate(), null));
+        TextView head = Ui.text(this, "Koç  🔊 dinle", 12, Ui.ACCENT, true);
+        head.setOnClickListener(v -> speak(text, chatRate(), null));
+        box.addView(head);
+        tappable(box, text, 17, Ui.TEXT, false, null);   // kelimeye dokun → anlamı + cümlenin Türkçesi
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = Ui.dp(this, 10);
         lp.rightMargin = Ui.dp(this, 36);
@@ -1057,8 +1121,7 @@ public class SpeakActivity extends Activity {
             if (en.isEmpty()) { toast("Örnek cevap alınamadı, tekrar dene."); return; }
             LinearLayout c = Ui.column(this);
             c.addView(Ui.text(this, "💡 Şöyle cevap verebilirsin:", 13, Ui.ACCENT, true));
-            c.addView(Ui.text(this, en, 18, Ui.TEXT, true), Ui.matchWrap(this, 4));
-            c.addView(Ui.text(this, "🇹🇷 " + j.optString("tr"), 14, Ui.MUTED, false), Ui.matchWrap(this, 4));
+            tappable(c, en, 18, Ui.TEXT, true, j.optString("tr"));   // Türkçesi sadece dokununca
             JSONArray ph = j.optJSONArray("phrases");
             if (ph != null) for (int i = 0; i < ph.length(); i++) {
                 JSONObject o = ph.optJSONObject(i);
