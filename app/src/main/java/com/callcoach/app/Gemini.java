@@ -56,8 +56,11 @@ public class Gemini {
             if (w > 0) Thread.sleep(w);
             try {
                 return call(model, system, contents, json, temperature);
+            } catch (java.io.IOException e) {
+                throw netError(e);
             } catch (HttpError e) {
                 last = e;
+                if (e.code == 429) break;   // bu modelin kotası doldu: bekleme, başka modeli dene
                 if (e.code == 404 && !switched) {
                     String sug = suggestion(e.body);
                     if (sug != null) {
@@ -75,13 +78,23 @@ public class Gemini {
         for (String alt : fallbacks()) {
             try {
                 return call(alt, system, contents, json, temperature);
+            } catch (java.io.IOException e) {
+                throw netError(e);
             } catch (HttpError e) {
-                last = e;
-                if (!busy(e.code) && e.code != 404 && e.code != 400) throw friendly(e);
+                if (last == null || last.code != 429) last = e;
+                if (!busy(e.code) && e.code != 404 && e.code != 400 && e.code != 429) throw friendly(e);
             }
         }
+        if (last != null && last.code == 429)
+            throw new Exception("Bugünkü ücretsiz yapay zekâ kotası doldu (Google sınırı). Birkaç dakika sonra tekrar dene; olmazsa yarın sıfırlanır.");
         throw new Exception("Google'ın yapay zekâ servisi şu an çok yoğun. 1–2 dakika sonra \"Tekrar dene\"ye bas."
                 + (last != null ? "\n(" + last.code + ")" : ""));
+    }
+
+    private static Exception netError(java.io.IOException e) {
+        if (e instanceof java.net.SocketTimeoutException)
+            return new Exception("Cevap çok gecikti (internet yavaş olabilir). \"Tekrar dene\"ye bas.");
+        return new Exception("İnternete bağlanılamadı. Bağlantını kontrol edip \"Tekrar dene\"ye bas.");
     }
 
     private static boolean busy(int code) { return code == 503 || code == 500 || code == 502 || code == 504; }
@@ -181,8 +194,10 @@ public class Gemini {
             throw new HttpError(code, resp, msg);
         }
         JSONObject r = new JSONObject(resp);
-        JSONArray parts = r.getJSONArray("candidates").getJSONObject(0)
-                .getJSONObject("content").getJSONArray("parts");
+        JSONArray cands = r.optJSONArray("candidates");
+        JSONObject content = cands != null && cands.length() > 0 ? cands.getJSONObject(0).optJSONObject("content") : null;
+        JSONArray parts = content != null ? content.optJSONArray("parts") : null;
+        if (parts == null) throw new Exception("Yapay zekâ boş cevap verdi. \"Tekrar dene\"ye bas.");
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < parts.length(); i++) {
             JSONObject part = parts.getJSONObject(i);

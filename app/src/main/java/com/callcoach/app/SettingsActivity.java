@@ -45,7 +45,7 @@ public class SettingsActivity extends Activity {
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         root.addView(key, Ui.matchWrap(this, 8));
 
-        root.addView(Ui.text(this, "Müşteri aksanı", 16, Ui.TEXT, true), Ui.matchWrap(this, 18));
+        root.addView(Ui.text(this, "İngilizce ses aksanı", 16, Ui.TEXT, true), Ui.matchWrap(this, 18));
         RadioGroup accent = new RadioGroup(this);
         for (int i = 0; i < Store.ACCENT_NAMES.length; i++) accent.addView(radio(Store.ACCENT_NAMES[i], 100 + i));
         accent.check(100 + s.accent());
@@ -62,12 +62,6 @@ public class SettingsActivity extends Activity {
         }
         speed.check(200 + cur);
         root.addView(speed);
-
-        CheckBox hide = new CheckBox(this);
-        hide.setText("Müşterinin yazısını gizle (sadece dinleyerek anla)");
-        hide.setTextColor(Ui.TEXT);
-        hide.setChecked(s.hideText());
-        root.addView(hide, Ui.matchWrap(this, 18));
 
         CheckBox dialog = new CheckBox(this);
         dialog.setText("Konuşmada Google ses penceresini kullan (sesin algılanmıyorsa aç)");
@@ -97,7 +91,7 @@ public class SettingsActivity extends Activity {
             s.save(key.getText().toString().trim(), model.getText().toString().trim(),
                     accent.getCheckedRadioButtonId() - 100,
                     SPEEDS[Math.max(0, speed.getCheckedRadioButtonId() - 200)],
-                    hide.isChecked());
+                    s.hideText());
             s.setUseVoiceDialog(dialog.isChecked());
             s.setAzure(azKey.getText().toString(), azRegion.getText().toString());
             Toast.makeText(this, "Kaydedildi", Toast.LENGTH_SHORT).show();

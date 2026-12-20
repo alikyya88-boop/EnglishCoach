@@ -1,0 +1,27 @@
+# Haftalık bakım notları
+
+Her pazar otomatik tarama. Önceden sunulan fikirler tekrar sunulmaz; uygulananlar "✅ yapıldı" diye işaretlenir.
+
+---
+
+## 20.12.2026 — v1.10 (versionCode 11)
+
+### Kontrol
+- Son 7 günün tüm "Build APK" derlemeleri başarılı (build-4 … build-15). Repoda yanlışlıkla yüklenmiş dosya yok (16.12'deki .apk zaten silinmişti).
+- Gemini: `gemini-3.5-flash-lite` hâlâ destekleniyor, kapatma tarihi yok. 1 Aralık'ta `gemini-2.5-flash` → 3.5 Flash-Lite'a yönlendirildi (bizi etkilemiyor).
+- Android SpeechRecognizer/TTS tarafında yeni bilinen bir sorun bulunmadı.
+
+### Bulunan sorunlar ve düzeltmeler
+1. **Shadowing donma/çökme riski:** Gemini boş ya da farklı biçimde cümle listesi döndürürse ekran kendini sonsuz kez yeniden çiziyordu (çökme). → Artık "Cümleler alınamadı + Tekrar dene" çıkıyor.
+2. **Günlük kota dolunca uygulama duruyordu:** 429 hatasında boşuna bekleyip vazgeçiyordu. → Artık hemen hesaptaki başka bir ücretsiz flash modele geçiyor; o da doluysa Türkçe "kota doldu" mesajı.
+3. **İngilizce/teknik hata mesajları:** İnternet yokken "Unable to resolve host…", yarım cevapta "End of input…" gibi mesajlar çıkıyordu. → Türkçe, anlaşılır mesajlar.
+4. **Arka planda ses:** Sohbetten çıkınca koçun cevabı geç gelirse telefon arka planda konuşuyordu. → Ekran açık değilse sesli okumuyor (geri dönünce 🔊 ile dinlenebilir).
+5. **Eski "Takıldım" kartı:** Sohbet ilerledikten sonra eski öneri kartındaki "🎤 Bunu söyle" yanlış soruya cevap gönderebiliyordu. → Eski öneriler sohbete gönderilmiyor (sadece puan gösteriliyor).
+6. **Çağrı merkezi kalıntıları:** Ayarlarda "Müşteri aksanı", "Her çağrıda karışık", defterde "Bir çağrı bitirince…" yazıları ve hiçbir işe yaramayan "Müşterinin yazısını gizle" kutusu. → Yazılar düzeltildi, işe yaramayan kutu kaldırıldı.
+
+### Sunulan fikirler
+- A. **Takıldım'ı adım adım azaltma:** 1. aşama tam cevap → 2. aşama sadece cümle başlangıcı + 3 anahtar kelime → 3. aşama sadece anahtar kelimeler. Takıldım kullanımı azaldıkça kendiliğinden geçer. (orta)
+- B. **Kalıp defterine aralıklı tekrar + sesli kullanım:** Konuşmaya başlamadan 3 dk: defterden vadesi gelen 5 kalıp; her birini kendi cümlende sesli kullan, koç tek cümleyle onaylar/düzeltir. Bildiğin kalıplar daha seyrek gelir. (orta)
+- C. **Günün 60 saniyesi:** Her gün tek bir hazırlıksız konuşma: bir soru, 60 sn kesintisiz anlat; uzunluk, hız ve "ıı" sayısı kaydedilir, haftalık kıyaslanır. (orta)
+- D. **Haftalık ilerleme kartı:** Ana ekranda bu hafta / geçen hafta: konuşma hızı, ortalama cevap uzunluğu, Takıldım sayısı. İlerlemeyi gözle görmek motivasyon verir. (kolay)
+- E. **Verileri yedekle / geri yükle:** Seviye, seri ve kalıp defteri tek dosyaya aktarılsın; telefon değişince ya da uygulama silinince kaybolmasın. (kolay)

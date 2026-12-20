@@ -48,7 +48,7 @@ public class Store {
     }
 
     public static final String[] ACCENT_NAMES = {
-            "Amerikan (US)", "İngiliz (UK)", "Avustralya", "Hint (India)", "Her çağrıda karışık"};
+            "Amerikan (US)", "İngiliz (UK)", "Avustralya", "Hint (India)", "Her seferinde karışık"};
 
     /** Seçilen aksana göre konuşma dili. Karışık modda rastgele. */
     public Locale accentLocale() {

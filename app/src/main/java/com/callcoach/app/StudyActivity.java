@@ -220,7 +220,9 @@ public class StudyActivity extends Activity {
             } catch (Exception e) {
                 ui.post(() -> {
                     content.removeAllViews();
-                    content.addView(Ui.text(this, "⚠️ " + e.getMessage(), 14, Ui.AMBER, false));
+                    String msg = e instanceof org.json.JSONException
+                            ? "Metin yarım/bozuk geldi. \"Tekrar dene\"ye bas." : e.getMessage();
+                    content.addView(Ui.text(this, "⚠️ " + msg, 14, Ui.AMBER, false));
                     Button retry = Ui.button(this, "Tekrar dene", Ui.ACCENT);
                     retry.setOnClickListener(v -> { if (fresh) extra--; load(fresh); });
                     content.addView(retry, Ui.matchWrap(this, 10));

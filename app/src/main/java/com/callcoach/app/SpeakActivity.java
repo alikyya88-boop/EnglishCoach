@@ -92,6 +92,7 @@ public class SpeakActivity extends Activity {
     private final boolean[] doneToast = new boolean[2];
     private Runnable afterSpeak;
     private boolean interrupted = false;
+    private boolean resumed = false;   // ekran açık mı (arka plandayken ses çalma)
 
     @Override
     protected void onCreate(Bundle b) {
@@ -188,6 +189,7 @@ public class SpeakActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         since = System.currentTimeMillis();
         for (int i = 0; i < 2; i++) doneToast[i] = store.partDone(Store.today(), STAGE_PARTS[i]);
         if (interrupted) { interrupted = false; renderStage(); }
@@ -195,6 +197,7 @@ public class SpeakActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        resumed = false;
         flush();
         ui.removeCallbacks(tick);
         if (dialogPending) { super.onPause(); return; }   // Google ses penceresi açık: kaydı bozma
@@ -229,6 +232,7 @@ public class SpeakActivity extends Activity {
 
     private void speak(String text, float rate, Runnable then) {
         if (!ttsReady) { toast("Ses motoru hazırlanıyor, bir saniye sonra tekrar dene."); return; }
+        if (!resumed) return;   // uygulama arka plandayken konuşma (geri dönünce 🔊 ile dinlenebilir)
         if (recActive) cancelRecording();
         afterSpeak = then;
         tts.setSpeechRate(store.speed() * rate);
@@ -575,9 +579,11 @@ public class SpeakActivity extends Activity {
                 if (cacheKey != null) store.putCache(cacheKey, j.toString());
                 ui.post(() -> { if (stage == myStage && !isFinishing()) got.on(j); });
             } catch (Exception e) {
+                final String msg = e instanceof org.json.JSONException
+                        ? "Cevap yarım/bozuk geldi. \"Tekrar dene\"ye bas." : e.getMessage();
                 ui.post(() -> {
                     if (stage != myStage || isFinishing()) return;
-                    addText("⚠️ " + e.getMessage(), 13, Ui.AMBER, false, 8);
+                    addText("⚠️ " + msg, 13, Ui.AMBER, false, 8);
                     if (onFail != null) onFail.run();
                     scrollDown();
                 });
@@ -656,7 +662,15 @@ public class SpeakActivity extends Activity {
                 + "Difficulty: " + SHADOW_LEVEL[lvl - 1] + ". Each sentence should be useful to reuse in the learner's own conversations. "
                 + "Return JSON: {\"items\": [10 objects {\"en\": sentence, \"tr\": natural Turkish translation}]}";
         ask("sh_" + Store.today() + "_" + lvl + "_" + shBatch, sys, userMsg("Create the set."), 0.9, j -> {
-            shItems = j.optJSONArray("items");
+            JSONArray items = j.optJSONArray("items");
+            if (items == null || items.length() == 0) {   // bozuk/boş cevap: sonsuz döngüye girme, yeni setle tekrar dene
+                shBatch++;
+                addText("⚠️ Cümleler alınamadı.", 14, Ui.AMBER, false, 8);
+                Button r = control("Tekrar dene", Ui.ACCENT);
+                r.setOnClickListener(v -> renderStage());
+                return;
+            }
+            shItems = items;
             shIdx = 0; shSum = 0; shCount = 0;
             renderStage();
         }, () -> { Button r = control("Tekrar dene", Ui.ACCENT); r.setOnClickListener(v -> renderStage()); });
@@ -864,6 +878,7 @@ public class SpeakActivity extends Activity {
     private int chatWords = 0, chatSecs = 0, chatTurn = 0, chatBatch = 0, helpUsed = 0;
     private String chatTopic;
     private String lastAiLine = "";
+    private String suggestFor = "";   // en son gösterilen "Takıldım" önerisi
     private boolean chatBusy = false, chatEnded = false;
 
     private float chatRate() { return new float[]{0.82f, 0.9f, 0.95f, 1.0f, 1.05f}[store.chatLevel() - 1]; }
@@ -1090,6 +1105,7 @@ public class SpeakActivity extends Activity {
     }
 
     private void onUserSaid(String said, int secs) {
+        suggestFor = "";   // önceki öneriler artık geçersiz
         chatTurn++;
         userLines.add(said);
         chatWords += words(said).size();
@@ -1119,6 +1135,7 @@ public class SpeakActivity extends Activity {
             target.removeView(wait);
             final String en = j.optString("answer").trim();
             if (en.isEmpty()) { toast("Örnek cevap alınamadı, tekrar dene."); return; }
+            suggestFor = en;
             LinearLayout c = Ui.column(this);
             c.addView(Ui.text(this, "💡 Şöyle cevap verebilirsin:", 13, Ui.ACCENT, true));
             tappable(c, en, 18, Ui.TEXT, true, j.optString("tr"));   // Türkçesi sadece dokununca
@@ -1138,6 +1155,7 @@ public class SpeakActivity extends Activity {
                 int pct = colorMatch(res, en, said);
                 res.append("\n" + (pct >= 80 ? "✅ Çok iyi! (%" + pct + ")" : "👍 %" + pct + " — sohbete devam ediyoruz."));
                 say.setEnabled(false); say.setAlpha(0.4f);
+                if (chatBusy || chatEnded || !en.equals(suggestFor)) return;   // eski öneri: sohbet zaten ilerledi
                 helpUsed++;
                 onUserSaid(said, secs);   // söylediğin cevap sohbete gider
             }, en));

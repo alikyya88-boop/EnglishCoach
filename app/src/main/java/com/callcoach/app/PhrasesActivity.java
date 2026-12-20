@@ -56,7 +56,7 @@ public class PhrasesActivity extends Activity {
         list.removeAllViews();
         JSONArray a = store.phrases();
         if (a.length() == 0) {
-            list.addView(Ui.text(this, "Henüz kalıp yok. Bir çağrı bitirince değerlendirmeden \"+ Deftere ekle\" ile kaydedebilirsin.", 15, Ui.MUTED, false), Ui.matchWrap(this, 12));
+            list.addView(Ui.text(this, "Henüz kalıp yok. Okuma/Dinlemede \"+ Deftere\" ile ekleyebilirsin; Sohbette düzeltmeler ve \"Takıldım\" kalıpları kendiliğinden eklenir.", 15, Ui.MUTED, false), Ui.matchWrap(this, 12));
             return;
         }
         // En yeniler üstte
