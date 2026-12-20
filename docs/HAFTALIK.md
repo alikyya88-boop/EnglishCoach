@@ -25,3 +25,7 @@ Her pazar otomatik tarama. Önceden sunulan fikirler tekrar sunulmaz; uygulananl
 - C. **Günün 60 saniyesi:** Her gün tek bir hazırlıksız konuşma: bir soru, 60 sn kesintisiz anlat; uzunluk, hız ve "ıı" sayısı kaydedilir, haftalık kıyaslanır. (orta)
 - D. **Haftalık ilerleme kartı:** Ana ekranda bu hafta / geçen hafta: konuşma hızı, ortalama cevap uzunluğu, Takıldım sayısı. İlerlemeyi gözle görmek motivasyon verir. (kolay)
 - E. **Verileri yedekle / geri yükle:** Seviye, seri ve kalıp defteri tek dosyaya aktarılsın; telefon değişince ya da uygulama silinince kaybolmasın. (kolay)
+
+### Kullanıcı kararı (20.12.2026)
+- A–E fikirleri bu hafta UYGULANMAYACAK. Kullanıcı v1.10'u hafta içi olduğu gibi kullanacak, 27.12'de karar verecek.
+- Gelecek hafta: A–E'yi yeni fikir diye tekrar sunma; "bekleyen fikirler" olarak kısaca hatırlat ve hafta içi kullanım deneyimini sor (ne zorladı, ne işe yaradı).
