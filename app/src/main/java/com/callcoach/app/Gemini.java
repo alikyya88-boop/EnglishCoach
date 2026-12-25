@@ -16,6 +16,8 @@ import java.util.List;
 /**
  * Google Gemini API ile konuşur. Arka planda (ana iş parçacığı dışında) çağrılmalı.
  * - Model yoğunsa (503/500) birkaç kez bekleyip tekrar dener, sonra hesabında açık olan başka bir "flash" modele geçer.
+ * - Kota dolduysa (429) önce ücretsiz sınırı geniş "flash-lite" modellere geçer; sınır dakikalıksa bekleyip bir kez daha dener.
+ *   Günlük kotası biten model, kota sıfırlanana kadar tekrar denenmez.
  * - Model kapatıldıysa (404) Google'ın önerdiği modele kalıcı olarak geçer.
  */
 public class Gemini {
@@ -24,7 +26,9 @@ public class Gemini {
     private Store store;
     private boolean switched = false;
 
-    private static List<String> modelCache;   // hesabın kullanabildiği modeller (bir kez sorulur)
+    private static volatile List<String> modelCache;   // hesabın kullanabildiği modeller (bir kez sorulur)
+    /** Günlük kotası dolan modeller → dolduğu kota günü (Google'ın saatine göre). */
+    private static final java.util.Map<String, String> usedUp = new java.util.concurrent.ConcurrentHashMap<>();
 
     public Gemini(String key, String model) {
         this.key = key;
@@ -49,10 +53,12 @@ public class Gemini {
      */
     public String generate(String system, JSONArray contents, boolean json, double temperature) throws Exception {
         HttpError last = null;
+        long minuteWait = -1;   // 0 veya üstü: dakikalık sınıra takıldık, bu kadar ms sonra tekrar denenebilir
 
         // 1) Asıl model: yoğunsa 2 sn ve 6 sn bekleyip tekrar dene
         long[] waits = {0, 2000, 6000};
         for (long w : waits) {
+            if (isUsedUp(model)) break;
             if (w > 0) Thread.sleep(w);
             try {
                 return call(model, system, contents, json, temperature);
@@ -60,7 +66,11 @@ public class Gemini {
                 throw netError(e);
             } catch (HttpError e) {
                 last = e;
-                if (e.code == 429) break;   // bu modelin kotası doldu: bekleme, başka modeli dene
+                if (e.code == 429) {   // kota: burada bekleme, önce başka modeli dene
+                    if (dailyQuota(e.body)) markUsedUp(model);
+                    else minuteWait = retryDelayMs(e.body);
+                    break;
+                }
                 if (e.code == 404 && !switched) {
                     String sug = suggestion(e.body);
                     if (sug != null) {
@@ -74,7 +84,7 @@ public class Gemini {
             }
         }
 
-        // 2) Hâlâ yoğun: hesabın kullanabildiği başka bir flash modeli dene (kalıcı değil)
+        // 2) Hâlâ olmuyor: hesabın kullanabildiği başka bir flash modeli dene (kalıcı değil)
         for (String alt : fallbacks()) {
             try {
                 return call(alt, system, contents, json, temperature);
@@ -82,13 +92,66 @@ public class Gemini {
                 throw netError(e);
             } catch (HttpError e) {
                 if (last == null || last.code != 429) last = e;
+                if (e.code == 429 && dailyQuota(e.body)) markUsedUp(alt);
                 if (!busy(e.code) && e.code != 404 && e.code != 400 && e.code != 429) throw friendly(e);
             }
         }
-        if (last != null && last.code == 429)
-            throw new Exception("Bugünkü ücretsiz yapay zekâ kotası doldu (Google sınırı). Birkaç dakika sonra tekrar dene; olmazsa yarın sıfırlanır.");
+
+        // 3) Asıl modelin sadece dakikalık sınırı dolduysa: süresi geçince bir kez daha dene
+        if (minuteWait >= 0) {
+            Thread.sleep(minuteWait);
+            try {
+                return call(model, system, contents, json, temperature);
+            } catch (java.io.IOException e) {
+                throw netError(e);
+            } catch (HttpError e) {
+                last = e;
+                if (e.code == 429 && dailyQuota(e.body)) markUsedUp(model);
+                else if (e.code == 429)
+                    throw new Exception("Kısa sürede çok fazla istek gitti (Google'ın dakikalık sınırı). 1–2 dakika sonra \"Tekrar dene\"ye bas.");
+            }
+        }
+
+        if (isUsedUp(model) || (last != null && last.code == 429))
+            throw new Exception("Bugünkü ücretsiz yapay zekâ kotası doldu (Google sınırı). Saat " + resetTime() + " olunca sıfırlanır.");
         throw new Exception("Google'ın yapay zekâ servisi şu an çok yoğun. 1–2 dakika sonra \"Tekrar dene\"ye bas."
                 + (last != null ? "\n(" + last.code + ")" : ""));
+    }
+
+    // ---- Kota ----
+
+    private static final java.util.TimeZone QUOTA_ZONE = java.util.TimeZone.getTimeZone("America/Los_Angeles");
+
+    /** Günlük kota mı (ya da bu modelin ücretsiz kotası hiç yok mu)? Değilse dakikalık sınırdır ve kısa sürede açılır. */
+    private static boolean dailyQuota(String body) {
+        return body.contains("PerDay") || java.util.regex.Pattern.compile("limit: 0\\b").matcher(body).find();
+    }
+
+    /** Google'ın önerdiği bekleme süresi; 5–60 sn arasında tutulur, belirtilmemişse 30 sn. */
+    private static long retryDelayMs(String body) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"retryDelay\"\\s*:\\s*\"(\\d{1,6})").matcher(body);
+        long sec = m.find() ? Long.parseLong(m.group(1)) + 1 : 30;
+        return Math.max(5, Math.min(60, sec)) * 1000;
+    }
+
+    /** Google günlük kotayı Pasifik saatiyle gece yarısı sıfırlar. */
+    private static String quotaDay() {
+        java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+        f.setTimeZone(QUOTA_ZONE);
+        return f.format(new java.util.Date());
+    }
+
+    private static boolean isUsedUp(String m) { return quotaDay().equals(usedUp.get(m)); }
+
+    private static void markUsedUp(String m) { usedUp.put(m, quotaDay()); }
+
+    /** Kotanın sıfırlanacağı an, telefonun saatiyle (ör. 11:00). */
+    private static String resetTime() {
+        java.util.Calendar c = java.util.Calendar.getInstance(QUOTA_ZONE);
+        c.add(java.util.Calendar.DAY_OF_MONTH, 1);
+        c.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        c.set(java.util.Calendar.MINUTE, 0);
+        return new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(c.getTime());
     }
 
     private static Exception netError(java.io.IOException e) {
@@ -114,21 +177,23 @@ public class Gemini {
         return s;
     }
 
-    /** Yedek modeller: hesabın listesinden metin üretebilen "flash" modeller (en fazla 3). */
+    /** Yedek modeller (en fazla 4): önce günlük ücretsiz sınırı geniş olan "lite" modeller, sonra diğer flash modeller. */
     private List<String> fallbacks() {
-        List<String> out = new ArrayList<>();
+        List<String> all = new ArrayList<>();
+        all.add(Store.DEFAULT_MODEL);
         try {
-            if (modelCache == null) modelCache = listModels();
-            // Önce "lite" olmayan flash modeller, sonra diğer flash modeller
-            for (int pass = 0; pass < 2 && out.size() < 3; pass++)
-                for (String m : modelCache) {
-                    if (out.size() >= 3) break;
-                    if (m.equals(model) || out.contains(m)) continue;
-                    boolean lite = m.contains("lite");
-                    if (pass == 0 && lite) continue;
-                    out.add(m);
-                }
+            if (modelCache == null) {
+                List<String> found = listModels();
+                if (!found.isEmpty()) modelCache = found;
+            }
+            if (modelCache != null) {
+                for (String m : modelCache) if (m.contains("lite")) all.add(m);
+                for (String m : modelCache) if (!m.contains("lite")) all.add(m);
+            }
         } catch (Exception ignored) { }
+        List<String> out = new ArrayList<>();
+        for (String m : all)
+            if (out.size() < 4 && !m.equals(model) && !out.contains(m) && !isUsedUp(m)) out.add(m);
         return out;
     }
 
@@ -153,7 +218,8 @@ public class Gemini {
             String low = name.toLowerCase();
             if (!gen || !low.contains("flash")) continue;
             if (low.contains("tts") || low.contains("image") || low.contains("audio") || low.contains("live")
-                    || low.contains("embed") || low.contains("thinking") || low.startsWith("gemini-1")
+                    || low.contains("embed") || low.contains("thinking")
+                    || low.contains("omni") || low.endsWith("-latest") || low.startsWith("gemini-1")
                     || low.startsWith("gemini-2")) continue;
             out.add(name);
         }

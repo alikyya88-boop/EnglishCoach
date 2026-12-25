@@ -148,6 +148,15 @@ public class Store {
         e.putString("c_" + key, value).apply();
     }
 
+    // Yedek metin: yeni metin alınamazsa (kota dolu, internet yok) kullanılmak üzere saklanan, hiç açılmamış metin
+    public boolean hasSpare(String mode) { return p.contains("spare_" + mode); }
+    public void putSpare(String mode, String value) { p.edit().putString("spare_" + mode, value).apply(); }
+    public String takeSpare(String mode) {
+        String v = p.getString("spare_" + mode, null);
+        if (v != null) p.edit().remove("spare_" + mode).apply();
+        return v;
+    }
+
     // ---- Konuşma seviyeleri (1–5) ve konuşma hızı ----
     public int shadowLevel() { return p.getInt("shadowLevel", 1); }
     public int chatLevel() { return p.getInt("chatLevel", 1); }
