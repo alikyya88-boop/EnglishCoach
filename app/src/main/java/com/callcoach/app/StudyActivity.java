@@ -65,12 +65,16 @@ public class StudyActivity extends Activity {
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
+    private final ExecutorService spareBg = Executors.newSingleThreadExecutor();   // kelime anlamlarını bekletmesin diye ayrı
+    private boolean spareAsked = false;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private ScrollView sv;
     private LinearLayout content;
     private TextView timer, scoreTv;
-    private long resumedAt = 0;
+    private long countingSince = 0;      // 0: süre işlemiyor
+    private boolean onScreen = false;    // ekran açık mı
+    private boolean contentReady = false;   // metin ekranda mı (yüklenirken ve hatada süre işlemez)
     private int extra = 0;
     private boolean doneToastShown = false;
     private int correct = 0, answered = 0;
@@ -128,7 +132,8 @@ public class StudyActivity extends Activity {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            int sec = store.seconds(Store.today(), mode) + (int) ((System.currentTimeMillis() - resumedAt) / 1000);
+            int sec = store.seconds(Store.today(), mode)
+                    + (countingSince == 0 ? 0 : (int) ((System.currentTimeMillis() - countingSince) / 1000));
             int goal = Store.goalSeconds(mode);
             if (sec >= goal) {
                 timer.setText("✅ Bugünkü 10 dakika tamam! (" + sec / 60 + " dk)");
@@ -145,15 +150,27 @@ public class StudyActivity extends Activity {
         }
     };
 
+    private void startClock() {
+        if (onScreen && contentReady && countingSince == 0) countingSince = System.currentTimeMillis();
+    }
+
+    private void stopClock() {
+        if (countingSince == 0) return;
+        store.addSeconds(mode, (int) ((System.currentTimeMillis() - countingSince) / 1000));
+        countingSince = 0;
+    }
+
     @Override protected void onResume() {
         super.onResume();
-        resumedAt = System.currentTimeMillis();
+        onScreen = true;
+        startClock();
         doneToastShown = store.partDone(Store.today(), mode);
         ui.post(tick);
     }
 
     @Override protected void onPause() {
-        store.addSeconds(mode, (int) ((System.currentTimeMillis() - resumedAt) / 1000));
+        stopClock();
+        onScreen = false;
         ui.removeCallbacks(tick);
         stopPlaying();
         super.onPause();
@@ -167,6 +184,8 @@ public class StudyActivity extends Activity {
 
     private void load(boolean fresh) {
         if (fresh) extra++;
+        stopClock();
+        contentReady = false;
         stopPlaying();
         hidePanel();
         resetTexts();
@@ -176,11 +195,69 @@ public class StudyActivity extends Activity {
         content.removeAllViews();
         String cached = store.cache(key);
         if (cached != null) {
-            try { show(new JSONObject(cached)); return; } catch (Exception ignored) { }
+            try { show(new JSONObject(cached)); prepareSpare(); return; } catch (Exception ignored) { }
         }
         content.addView(Ui.text(this, "⏳ Bugünün " + (isRead() ? "metni" : "dinlemesi") + " hazırlanıyor… (30–60 sn)", 15, Ui.MUTED, false));
 
-        int day = Calendar.getInstance().get(Calendar.DAY_OF_YEAR) + extra * 7;
+        final String sys = prompt(dayNumber() + extra * 7);
+        bg.execute(() -> {
+            try {
+                JSONObject j = create(ai, sys);
+                store.putCache(key, j.toString());
+                ui.post(() -> { content.removeAllViews(); show(j); prepareSpare(); });
+            } catch (Exception e) {
+                if (bg.isShutdown()) return;   // ekrandan çıkıldı: yedeği boşuna harcama
+                final JSONObject spare = takeSpare();
+                if (spare != null) store.putCache(key, spare.toString());
+                ui.post(() -> {
+                    content.removeAllViews();
+                    if (spare != null) {
+                        content.addView(Ui.text(this, "📦 Yeni metin şu an alınamadı; senin için saklanan yedek metin açıldı.", 14, Ui.AMBER, false));
+                        show(spare);
+                        return;
+                    }
+                    String msg = e instanceof org.json.JSONException
+                            ? "Metin yarım/bozuk geldi. \"Tekrar dene\"ye bas." : e.getMessage();
+                    content.addView(Ui.text(this, "⚠️ " + msg, 14, Ui.AMBER, false));
+                    Button retry = Ui.button(this, "Tekrar dene", Ui.ACCENT);
+                    retry.setOnClickListener(v -> { if (fresh) extra--; load(fresh); });
+                    content.addView(retry, Ui.matchWrap(this, 10));
+                });
+            }
+        });
+    }
+
+    private static int dayNumber() { return Calendar.getInstance().get(Calendar.DAY_OF_YEAR); }
+
+    /** Yapay zekâdan yeni bir metin alır; eksik veya bozuk cevapta JSONException atar. */
+    private JSONObject create(Gemini g, String system) throws Exception {
+        JSONArray c = new JSONArray().put(Gemini.msg("user", "Create today's set."));
+        String out = g.generate(system, c, true, 0.9).trim();
+        if (out.startsWith("```")) out = out.replaceFirst("^```(json)?", "").replaceAll("```\\s*$", "").trim();
+        JSONObject j = new JSONObject(out);
+        if (j.getJSONArray(isRead() ? "paragraphs" : "lines").length() == 0) throw new org.json.JSONException("empty");
+        return j;
+    }
+
+    private JSONObject takeSpare() {
+        String s = store.takeSpare(mode);
+        if (s == null) return null;
+        try { return new JSONObject(s); } catch (org.json.JSONException e) { return null; }
+    }
+
+    /** Elde yedek metin yoksa arka planda bir tane hazırlar. Olmazsa sessizce vazgeçer; sonraki açılışta yeniden denenir. */
+    private void prepareSpare() {
+        if (spareAsked || store.hasSpare(mode)) return;
+        spareAsked = true;
+        final String sys = prompt(dayNumber() + 3);
+        spareBg.execute(() -> {
+            try { store.putSpare(mode, create(new Gemini(store), sys).toString()); }
+            catch (Exception ignored) { }
+        });
+    }
+
+    /** Verilen gün numarasına göre konusu ve türü değişen metin talimatı. */
+    private String prompt(int day) {
         String topic = ACADEMIC[(day * 7 + (isRead() ? 0 : 9)) % ACADEMIC.length];
         String sentence = "{\"en\": one English sentence, \"tr\": its natural Turkish translation}";
         String system;
@@ -207,28 +284,7 @@ public class StudyActivity extends Activity {
                     + "Return JSON: {\"title\": string, \"lines\": [" + line + "], "
                     + "\"vocab\": [6 objects {\"word\": a useful word or expression heard in the audio, \"meaning_tr\": short Turkish meaning, \"example\": a new short English example sentence}]}";
         }
-        system = system.replace("\\\"", "\"");
-        final String sys = system;
-        bg.execute(() -> {
-            try {
-                JSONArray c = new JSONArray().put(Gemini.msg("user", "Create today's set."));
-                String out = ai.generate(sys, c, true, 0.9).trim();
-                if (out.startsWith("```")) out = out.replaceFirst("^```(json)?", "").replaceAll("```\\s*$", "").trim();
-                JSONObject j = new JSONObject(out);
-                store.putCache(key, j.toString());
-                ui.post(() -> { content.removeAllViews(); show(j); });
-            } catch (Exception e) {
-                ui.post(() -> {
-                    content.removeAllViews();
-                    String msg = e instanceof org.json.JSONException
-                            ? "Metin yarım/bozuk geldi. \"Tekrar dene\"ye bas." : e.getMessage();
-                    content.addView(Ui.text(this, "⚠️ " + msg, 14, Ui.AMBER, false));
-                    Button retry = Ui.button(this, "Tekrar dene", Ui.ACCENT);
-                    retry.setOnClickListener(v -> { if (fresh) extra--; load(fresh); });
-                    content.addView(retry, Ui.matchWrap(this, 10));
-                });
-            }
-        });
+        return system.replace("\\\"", "\"");
     }
 
     private void show(JSONObject j) {
@@ -253,6 +309,8 @@ public class StudyActivity extends Activity {
         Button more = Ui.button(this, isRead() ? "➕ Yeni metin (süre dolmadıysa)" : "➕ Yeni dinleme (süre dolmadıysa)", Ui.CARD);
         more.setOnClickListener(v -> { load(true); sv.scrollTo(0, 0); });
         content.addView(more, Ui.matchWrap(this, 22));
+        contentReady = true;
+        startClock();
     }
 
     private void showVocab(JSONArray v) {
@@ -553,6 +611,7 @@ public class StudyActivity extends Activity {
     protected void onDestroy() {
         if (tts != null) tts.shutdown();
         bg.shutdownNow();
+        spareBg.shutdown();   // başlamış yedek hazırlığı tamamlanabilsin
         super.onDestroy();
     }
 }

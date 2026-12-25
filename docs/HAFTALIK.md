@@ -4,6 +4,18 @@ Her pazar otomatik tarama. Önceden sunulan fikirler tekrar sunulmaz; uygulananl
 
 ---
 
+## 25.12.2026 — v1.11 (versionCode 12), hafta içi düzeltme
+
+Kullanıcı Dinleme'de "Bugünkü ücretsiz yapay zekâ kotası doldu" uyarısı aldı; birkaç dakika sonra kendiliğinden düzeldi. Yani dolan büyük olasılıkla dakikalık sınırdı, günlük kota değil. Model ayarı gemini-3.5-flash-lite idi.
+
+### Düzeltmeler (kullanıcı kartla onayladı)
+1. **Dakikalık ve günlük sınır ayrıldı:** Dakikalık sınırda uygulama önce başka model dener, olmazsa 5–60 sn bekleyip kendisi tekrar dener. Günlük kotası biten model sıfırlanana kadar tekrar denenmez; uyarıda sıfırlanma saati yazar.
+2. **Yedek model sırası:** Önce ücretsiz sınırı geniş "lite" modeller (ölçümlere göre günde ~500), sonra diğer flash modeller (~20).
+3. **Yedek metin:** Okuma ve Dinleme için birer hiç açılmamış metin telefonda saklanır; yeni metin alınamazsa o açılır.
+4. **Süre:** Okuma/Dinleme'de metin yüklenirken ya da hata ekranında süre artık işlemiyor.
+
+---
+
 ## 20.12.2026 — v1.10 (versionCode 11)
 
 ### Kontrol
