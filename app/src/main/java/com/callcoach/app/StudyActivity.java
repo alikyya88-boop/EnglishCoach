@@ -75,6 +75,7 @@ public class StudyActivity extends Activity {
     private long countingSince = 0;      // 0: süre işlemiyor
     private boolean onScreen = false;    // ekran açık mı
     private boolean contentReady = false;   // metin ekranda mı (yüklenirken ve hatada süre işlemez)
+    private long lastTouch = System.currentTimeMillis();
     private int extra = 0;
     private boolean doneToastShown = false;
     private int correct = 0, answered = 0;
@@ -146,9 +147,15 @@ public class StudyActivity extends Activity {
                 int left = goal - sec;
                 timer.setText(String.format(Locale.US, "⏱ Kalan süre: %d:%02d", left / 60, left % 60));
             }
+            Ui.keepScreenOn(StudyActivity.this, playing, lastTouch);
             ui.postDelayed(this, 1000);
         }
     };
+
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        lastTouch = System.currentTimeMillis();
+    }
 
     private void startClock() {
         if (onScreen && contentReady && countingSince == 0) countingSince = System.currentTimeMillis();
@@ -204,12 +211,16 @@ public class StudyActivity extends Activity {
             try {
                 JSONObject j = create(ai, sys);
                 store.putCache(key, j.toString());
-                ui.post(() -> { content.removeAllViews(); show(j); prepareSpare(); });
+                ui.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;   // ekrandan çıkıldı; metin önbellekte duruyor
+                    content.removeAllViews(); show(j); prepareSpare();
+                });
             } catch (Exception e) {
                 if (bg.isShutdown()) return;   // ekrandan çıkıldı: yedeği boşuna harcama
                 final JSONObject spare = takeSpare();
                 if (spare != null) store.putCache(key, spare.toString());
                 ui.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     content.removeAllViews();
                     if (spare != null) {
                         content.addView(Ui.text(this, "📦 Yeni metin şu an alınamadı; senin için saklanan yedek metin açıldı.", 14, Ui.AMBER, false));

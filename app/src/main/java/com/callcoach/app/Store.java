@@ -69,6 +69,7 @@ public class Store {
     }
 
     public boolean addPhrase(String phrase, String meaning) {
+        if (phrase == null || phrase.trim().isEmpty() || phrase.equals("null")) return false;   // yapay zekâ boş alan gönderebiliyor
         JSONArray a = phrases();
         try {
             for (int i = 0; i < a.length(); i++)

@@ -4,6 +4,35 @@ Her pazar otomatik tarama. Önceden sunulan fikirler tekrar sunulmaz; uygulananl
 
 ---
 
+## 27.12.2026 — v1.12 (versionCode 13)
+
+### Kontrol
+- Son 7 günün derlemeleri (build-16 … build-18) başarılı, açık PR yok, repoda yabancı dosya yok.
+- Gemini: `gemini-3.5-flash-lite` için kapatma tarihi bulunmadı (Google sayfalarının eldeki kopyası Kasım başından). `gemini-3.1-flash-lite` 7 Mayıs 2027'de kapanacak; sadece yedek modelimiz, liste kendiliğinden güncellenir.
+- Android ses tanıma/seslendirmede uygulamayı ilgilendiren yeni bir sorun bulunmadı.
+
+### Bulunan sorunlar ve düzeltmeler
+Hata 1–6, telefon taklidi testinde 1.11'de tekrarlandı ve 1.12'de geçti (7. ve 8. maddeler sadece kod incelemesi + derleme).
+1. **Çökme (1.11 ile geldi):** Metin hazırlanırken Okuma/Dinleme'den çıkılırsa uygulama kapanabiliyordu.
+2. **Shadowing seviyesi:** Biten setin ekranına her dönüşte seviye yeniden artıyordu (testte 1'den 5'e çıktı).
+3. **Sohbet kilitlenmesi:** Koç düşünürken Shadowing sekmesine geçip dönünce düğmeler kapalı kalıyordu; gelen cevap kayboluyordu.
+4. **Boş/başarısız koç cevabı:** "Tekrar dene" düğmesi çıkmıyor ya da kayboluyordu.
+5. **Takıldım:** Öneri geç gelirse kaydı kesiyor ve eski soruya ait öneri gösteriyordu.
+6. **Doğruluk yüzdesi:** don’t / don't ve well-known / well known farkı yanlış sayılıyordu.
+7. **Ekran kapanması:** Dinleme ve konuşma sırasında ekran kendiliğinden kapanıp sesi durdurabiliyordu. Ses/kayıt sürerken ve son dokunuştan sonraki 3 dakikada açık kalıyor.
+8. **Kayıt karışması:** Kayıt sürerken başka bir 🎤 düğmesine basınca iki kayıt birbirine karışıyordu. Değerlendirme bitmeden yeni sohbet de başlatılamıyor.
+
+### Bekleyen fikirler
+- A–E (20.12) karar bekliyor; 27.12'de hatırlatıldı.
+
+### Sunulan yeni fikirler
+- F. **Okuduğunu/dinlediğini anlat:** Metin bitince koç "bana anlat" der, 1 dakika sesli özetlenir, koç o konuda sohbeti sürdürür. (orta)
+- G. **Aynı konuyu üç kez anlat:** 60 → 45 → 30 saniye; akıcılık çalışması. (orta)
+- H. **Gerçek hayat sahneleri:** Sohbette konu yerine rol: doktor, otel, iş görüşmesi, tanışma. (kolay)
+- I. **Kısa gün:** Yoğun günde 5 dakikalık konuşma seriyi korur; haftada en fazla 2 kez. (kolay)
+
+---
+
 ## 25.12.2026 — v1.11 (versionCode 12), hafta içi düzeltme
 
 Kullanıcı Dinleme'de "Bugünkü ücretsiz yapay zekâ kotası doldu" uyarısı aldı; birkaç dakika sonra kendiliğinden düzeldi. Yani dolan büyük olasılıkla dakikalık sınırdı, günlük kota değil. Model ayarı gemini-3.5-flash-lite idi.
