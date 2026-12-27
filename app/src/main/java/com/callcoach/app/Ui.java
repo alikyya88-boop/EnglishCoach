@@ -22,6 +22,15 @@ public class Ui {
     public static final int TEXT = Color.parseColor("#E6EDF3");
     public static final int MUTED = Color.parseColor("#8B949E");
 
+    private static final long IDLE_MS = 3 * 60 * 1000;
+
+    /** Ses çalarken/kayıtta ya da son dokunuştan sonraki 3 dakikada ekranın kendiliğinden kapanmasını önler. */
+    public static void keepScreenOn(android.app.Activity a, boolean busy, long lastTouch) {
+        int flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        if (busy || System.currentTimeMillis() - lastTouch < IDLE_MS) a.getWindow().addFlags(flag);
+        else a.getWindow().clearFlags(flag);
+    }
+
     public static int dp(Context c, float v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
                 c.getResources().getDisplayMetrics());
