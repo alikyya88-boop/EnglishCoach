@@ -158,6 +158,38 @@ public class Store {
         return v;
     }
 
+    // ---- Daha önce çıkan içerik (tekrarı önlemek için; en yenisi sonda) ----
+    public static final String R_SENTENCE = "shSent", R_SITUATION = "shSit", R_TOPIC = "chTopic", R_QUESTION = "chQuest", R_ANSWER = "chAnswer";
+
+    public java.util.List<String> recent(String kind) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(p.getString("recent_" + kind, "[]"));
+            for (int i = 0; i < a.length(); i++) out.add(a.getString(i));
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    public void addRecent(String kind, java.util.List<String> items, int max) {
+        java.util.List<String> all = recent(kind);
+        for (String s : items) if (s != null && !s.trim().isEmpty()) all.add(s.trim());
+        if (all.size() > max) all = all.subList(all.size() - max, all.size());
+        p.edit().putString("recent_" + kind, new JSONArray(all).toString()).apply();
+    }
+
+    public void addRecent(String kind, String item, int max) { addRecent(kind, java.util.Collections.singletonList(item), max); }
+
+    /** Bugünkü Shadowing setinde nerede kalındı (ekrandan çıkıp girince devam etmek için). */
+    public String shadowState() { return p.getString("shadowState", ""); }
+    public void setShadowState(String s) { p.edit().putString("shadowState", s).apply(); }
+
+    /** Set türünün sırası; her yeni sette bir artar. */
+    public int nextShadowForm() {
+        int n = p.getInt("shadowForm", 0);
+        p.edit().putInt("shadowForm", n + 1).apply();
+        return n;
+    }
+
     // ---- Konuşma seviyeleri (1–5) ve konuşma hızı ----
     public int shadowLevel() { return p.getInt("shadowLevel", 1); }
     public int chatLevel() { return p.getInt("chatLevel", 1); }

@@ -30,7 +30,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -57,20 +56,13 @@ public class SpeakActivity extends Activity {
     };
     static final float[] SHADOW_RATE = {0.8f, 0.88f, 0.95f, 1.0f, 1.08f};
 
-    // Sohbet seviyeleri ve konuları
+    // Sohbet seviyeleri
     static final String[] CHAT_LEVEL = {
             "Level 1: very easy. Ask simple personal questions (daily routine, food, hobbies, weekend). Speak slowly with short, simple sentences. Never disagree.",
             "Level 2: easy. Talk about experiences and plans (travel, work, childhood, goals). Simple sentences; ask for a little more detail.",
             "Level 3: medium. Ask for opinions on everyday issues and reasons for them. Normal speed; sometimes ask 'why?' or for an example.",
             "Level 4: upper. Discuss social and abstract topics (education, technology and society, cities, work culture). Ask them to compare, explain causes and effects; occasionally offer a different view.",
             "Level 5: advanced. Debate: take the opposite side politely, challenge their arguments, ask hypothetical questions, use idioms and natural fast speech.",
-    };
-    static final String[][] CHAT_TOPICS = {
-            {"your daily routine", "food and cooking", "your hobbies", "your weekend", "your home and neighbourhood", "music and films you like"},
-            {"a memorable trip", "your job and a typical workday", "childhood memories", "your plans for next year", "learning something new", "a person who influenced you"},
-            {"social media", "living in a city versus the countryside", "working from home", "healthy habits", "money and saving", "friendship as adults"},
-            {"how technology changes relationships", "what makes a good education", "the future of work and AI", "tourism and local culture", "fame and influencers", "consumerism"},
-            {"should university be free", "is privacy dead in the digital age", "should AI make important decisions", "is ambition always good", "should we judge historical figures by today's values", "is happiness a choice"},
     };
 
     private Store store;
@@ -151,6 +143,7 @@ public class SpeakActivity extends Activity {
                 != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
 
+        restoreShadow();
         stage = store.partDone(Store.today(), STAGE_PARTS[0]) ? 1 : 0;
         paintTabs();
         renderStage();
@@ -206,6 +199,7 @@ public class SpeakActivity extends Activity {
     @Override protected void onPause() {
         resumed = false;
         flush();
+        saveShadow();
         ui.removeCallbacks(tick);
         if (dialogPending) { super.onPause(); return; }   // Google ses penceresi açık: kaydı bozma
         if (recActive || afterSpeak != null || azRec != null) interrupted = true;
@@ -692,11 +686,20 @@ public class SpeakActivity extends Activity {
         if (shItems != null && shIdx < shItems.length()) { showShadowItem(); return; }
         if (shItems != null) { finishShadowSet(); return; }
         addText("⏳ Cümleler hazırlanıyor…", 15, Ui.MUTED, false, 12);
+        shKey = "shadow_" + Store.today() + "_" + lvl + "_" + shBatch;
+        final List<String> practised = store.recent(Store.R_SENTENCE);
+        final boolean cached = store.cache(shKey) != null;   // çıkıp girince: bu set zaten hazırlanmış
+        final String situation = Variety.pick(Variety.SITUATIONS, store.recent(Store.R_SITUATION));
+        String form = Variety.FORMS[cached ? 0 : store.nextShadowForm() % Variety.FORMS.length];
         String sys = "You create shadowing practice for a Turkish adult who reads English well (C1) but is weak at speaking. "
-                + "Write 10 natural spoken English sentences that real people say in conversation (giving opinions, telling stories, agreeing/disagreeing, explaining, asking for clarification, small talk). "
-                + "Difficulty: " + SHADOW_LEVEL[lvl - 1] + ". Each sentence should be useful to reuse in the learner's own conversations. "
-                + "Return JSON: {\"items\": [10 objects {\"en\": sentence, \"tr\": natural Turkish translation}]}";
-        ask("sh_" + Store.today() + "_" + lvl + "_" + shBatch, sys, userMsg("Create the set."), 0.9, j -> {
+                + "Situation: " + situation + ". Write " + form + ". "
+                + "Difficulty: " + SHADOW_LEVEL[lvl - 1] + ". Use natural spoken English that is useful to reuse in the learner's own conversations. "
+                + "Be specific to the situation, with concrete details. Vary the grammar, tenses, sentence types and vocabulary; no two sentences may start with the same two words, "
+                + "and avoid worn-out openers such as \"To be honest\", \"I totally agree\", \"I was wondering\", \"I'm looking forward to\" and \"It depends on\". "
+                + (practised.isEmpty() ? "" : "The learner has already practised the sentences below. Do not repeat or paraphrase them, and do not reuse their patterns or key expressions:"
+                    + Variety.bullets(practised, 60) + "\n")
+                + "Return JSON: {\"items\": [objects {\"en\": sentence, \"tr\": natural Turkish translation}]}";
+        ask(shKey, sys, userMsg("Create the set."), 0.9, j -> {
             JSONArray items = j.optJSONArray("items");
             if (items == null || items.length() == 0) {   // bozuk/boş cevap: sonsuz döngüye girme, yeni setle tekrar dene
                 shBatch++;
@@ -705,10 +708,51 @@ public class SpeakActivity extends Activity {
                 r.setOnClickListener(v -> renderStage());
                 return;
             }
+            if (!j.optBoolean("checked")) {   // yeni set (ya da hazırlanırken ekrandan çıkılmış)
+                items = Variety.withoutRepeats(items, practised);
+                try { store.putCache(shKey, new JSONObject().put("items", items).put("checked", true).toString()); } catch (Exception ignored) { }
+                List<String> now = new ArrayList<>();
+                for (int k = 0; k < items.length(); k++) {
+                    JSONObject o = items.optJSONObject(k);
+                    if (o != null) now.add(o.optString("en"));
+                }
+                store.addRecent(Store.R_SENTENCE, now, 300);
+                if (!cached) store.addRecent(Store.R_SITUATION, situation, Variety.SITUATIONS.length - 6);
+            }
             shItems = items;
             shIdx = 0; shSum = 0; shCount = 0; shResult = null;
+            saveShadow();
             renderStage();
         }, () -> { Button r = control("Tekrar dene", Ui.ACCENT); r.setOnClickListener(v -> renderStage()); });
+    }
+
+    private String shKey = "";   // açık setin önbellek anahtarı
+
+    /** Setin neresinde kalındığını saklar. */
+    private void saveShadow() {
+        try {
+            store.setShadowState(new JSONObject().put("date", Store.today()).put("batch", shBatch)
+                    .put("key", shItems == null ? "" : shKey).put("idx", shIdx).put("sum", shSum).put("count", shCount)
+                    .put("azure", shAzure).put("result", shResult == null ? "" : shResult).toString());
+        } catch (Exception ignored) { }
+    }
+
+    /** Aynı gün içinde tekrar girilince kalınan cümleden devam eder. */
+    private void restoreShadow() {
+        try {
+            JSONObject o = new JSONObject(store.shadowState());
+            if (!Store.today().equals(o.optString("date"))) return;
+            shBatch = o.optInt("batch");
+            String key = o.optString("key"), cached = store.cache(key);
+            if (key.isEmpty() || cached == null) return;
+            JSONArray items = new JSONObject(cached).optJSONArray("items");
+            if (items == null || items.length() == 0) return;
+            shKey = key;
+            shItems = items;
+            shIdx = o.optInt("idx"); shSum = o.optInt("sum"); shCount = o.optInt("count");
+            shAzure = o.optBoolean("azure");
+            shResult = o.optString("result").isEmpty() ? null : o.optString("result");
+        } catch (Exception ignored) { }   // kayıt yok ya da bozuk: baştan başla
     }
 
     private void showShadowItem() {
@@ -892,7 +936,7 @@ public class SpeakActivity extends Activity {
     }
 
     private void finishShadowSet() {
-        if (shResult == null) shResult = closeShadowSet();
+        if (shResult == null) { shResult = closeShadowSet(); saveShadow(); }
         addText(shResult, 18, Ui.GREEN, true, 14);
         Button again = control("📋 Yeni set", Ui.ACCENT);
         again.setOnClickListener(v -> { shBatch++; shItems = null; renderStage(); });
@@ -916,8 +960,9 @@ public class SpeakActivity extends Activity {
 
     private JSONArray chatHistory;
     private final List<String> userLines = new ArrayList<>();
-    private int chatWords = 0, chatSecs = 0, chatTurn = 0, chatBatch = 0, helpUsed = 0;
-    private String chatTopic;
+    private int chatWords = 0, chatSecs = 0, chatTurn = 0, helpUsed = 0;
+    private String chatTopic, chatOpening = "";
+    private String chatAvoid = "";    // önceki sohbetlerde sorulmuş sorular
     private String lastAiLine = "";
     private String suggestFor = "";   // en son gösterilen "Takıldım" önerisi
     private boolean chatBusy = false, chatEnded = false;
@@ -930,6 +975,9 @@ public class SpeakActivity extends Activity {
         int lvl = store.chatLevel();
         return "You are a friendly English conversation partner and speaking coach for a Turkish adult who reads English at C1 level but is weak at speaking and wants to become a confident, fluent speaker. "
                 + CHAT_LEVEL[lvl - 1] + " Topic to start with: " + chatTopic + " (you may let the conversation move naturally). "
+                + (chatTurn == 0 ? chatOpening + " Do not start with a standard greeting like \"Hi there\" or \"How are you\". " : "")
+                + "Vary how you react and how you ask: do not begin replies the same way twice, and mix question types (a detail, a reason, a comparison, a 'what if', a story). "
+                + (chatAvoid.isEmpty() ? "" : "In earlier conversations you already asked the questions below; do not ask them or close variations again:" + chatAvoid + "\n")
                 + "Keep your reply short (1-3 sentences, at most about 40 words) in natural spoken English, and ALWAYS end with exactly one open question that invites a longer answer. "
                 + "Build on what the user just said with genuine follow-up questions, like a real person. If the user's answer is very short, encourage them to say more (e.g. ask for an example or a reason). "
                 + "The user's text comes from speech-to-text: ignore punctuation, capitalisation and obvious recognition errors. "
@@ -949,9 +997,10 @@ public class SpeakActivity extends Activity {
 
     private void startChat() {
         int lvl = store.chatLevel();
-        int day = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
-        String[] topics = CHAT_TOPICS[lvl - 1];
-        chatTopic = topics[(day + chatBatch) % topics.length];
+        String[] topics = Variety.CHAT_TOPICS[lvl - 1];
+        chatTopic = Variety.pick(topics, store.recent(Store.R_TOPIC));
+        chatOpening = Variety.any(Variety.OPENINGS);
+        chatAvoid = Variety.bullets(store.recent(Store.R_QUESTION), 30);
         chatHistory = new JSONArray();
         userLines.clear();
         chatWords = 0; chatSecs = 0; chatTurn = 0; chatEnded = false; lastAiLine = ""; helpUsed = 0;
@@ -962,7 +1011,7 @@ public class SpeakActivity extends Activity {
         target = chatBox;
         addText("Sohbet seviyesi " + lvl + "/5  •  Konu: " + chatTopic, 15, Ui.ACCENT, true, 0);
         addText("Rahat ol, hata yapmak serbest. Uzun ve tam cümlelerle cevap vermeye çalış. Ne diyeceğini bulamazsan \"💡 Takıldım\"a bas: örnek bir cevap çıkar, onu sesli söylersin.", 13, Ui.MUTED, false, 4);
-        try { chatHistory.put(Gemini.msg("user", "(Start the conversation now with a warm greeting and your first question.)")); } catch (Exception ignored) { }
+        try { chatHistory.put(Gemini.msg("user", "(Start the conversation now.)")); } catch (Exception ignored) { }
         askAi();
     }
 
@@ -983,6 +1032,8 @@ public class SpeakActivity extends Activity {
                 return;
             }
             try { chatHistory.put(Gemini.msg("model", reply)); } catch (Exception ignored) { }
+            if (chatTurn == 0) store.addRecent(Store.R_TOPIC, chatTopic, 60);   // koç cevap verdi: konu kullanıldı
+            store.addRecent(Store.R_QUESTION, Variety.lastQuestion(reply), 60);
             JSONObject fix = j.optJSONObject("fix");
             String good = str(j, "good_tr");
             if (fix != null && !str(fix, "better").isEmpty()) showFix(fix);
@@ -1122,7 +1173,7 @@ public class SpeakActivity extends Activity {
         if (chatEnded) {
             Button again = control("💬 Yeni sohbet (başka konu)", Ui.ACCENT);
             again.setEnabled(!chatBusy); again.setAlpha(chatBusy ? 0.4f : 1f);   // değerlendirme bitmeden yeni sohbet başlamasın
-            again.setOnClickListener(v -> { chatBatch++; chatHistory = null; renderStage(); });
+            again.setOnClickListener(v -> { chatHistory = null; renderStage(); });
             return;
         }
         if (chatFailed) {
@@ -1185,9 +1236,11 @@ public class SpeakActivity extends Activity {
             for (int i = 0; i < chatHistory.length(); i++) ctx.put(chatHistory.get(i));
             ctx.put(Gemini.msg("user", "(I am stuck. Suggest what I could answer to your last question.)"));
         } catch (Exception ignored) { }
+        List<String> used = store.recent(Store.R_ANSWER);
         String sys = "You help a Turkish learner (reads English at C1, weak at speaking) who is stuck in a spoken conversation at level "
                 + store.chatLevel() + "/5. Write a natural, spoken-style answer to the coach's LAST question, in the first person, as the learner would say it. "
                 + "Make it a good model: 2-4 sentences (about 25-55 words), a clear answer plus one reason or example, using natural everyday phrases, contractions and simple linking words. "
+                + (used.isEmpty() ? "" : "Earlier model answers started with the words below; start differently and build the answer with different expressions:" + Variety.bullets(used, 15) + "\n")
                 + "Keep it believable and general (no rare facts). Return JSON: {\"answer\": the English answer, \"tr\": its Turkish translation, "
                 + "\"phrases\": [2-3 objects {\"en\": a useful chunk from the answer, \"tr\": Turkish}]}";
         ask(null, sys, ctx, 0.7, j -> {
@@ -1198,6 +1251,7 @@ public class SpeakActivity extends Activity {
             final String en = str(j, "answer");
             if (en.isEmpty()) { toast("Örnek cevap alınamadı, tekrar dene."); return; }
             suggestFor = en;
+            store.addRecent(Store.R_ANSWER, Variety.opener(en, 5), 15);
             LinearLayout c = Ui.column(this);
             c.addView(Ui.text(this, "💡 Şöyle cevap verebilirsin:", 13, Ui.ACCENT, true));
             tappable(c, en, 18, Ui.TEXT, true, j.optString("tr"));   // Türkçesi sadece dokununca
