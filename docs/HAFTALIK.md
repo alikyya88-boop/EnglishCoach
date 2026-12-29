@@ -4,6 +4,23 @@ Her pazar otomatik tarama. Önceden sunulan fikirler tekrar sunulmaz; uygulananl
 
 ---
 
+## 29.12.2026 — v1.13 (versionCode 14), hafta içi düzeltme
+
+Kullanıcı: "Konuşma bölümünde hep aynı cümle, kalıp ve paragraflar var." Sebep: Shadowing isteği her gün birebir aynıydı, geçmiş hatırlanmıyordu, aynı gün tekrar girince set baştan başlıyordu; sohbette seviye başına 6 konu vardı.
+
+### Değişiklikler (kullanıcı kartla onayladı) — ayrıntılar `Variety.java`
+1. **Shadowing:** Her set 42 durumdan biriyle ve sırayla üç türden biriyle gelir (ayrı cümleler / kısa hikâye / karşılıklı konuşma). Son 60 cümle isteğe "tekrarlama" diye eklenir, son 300 cümleye çok benzeyenler telefonda elenir.
+2. **Kaldığın yerden devam:** Aynı gün çıkıp girince Shadowing aynı cümleden sürer.
+3. **Sohbet:** Seviye başına 25 konu, hepsi bitmeden konu tekrarı yok; 6 farklı açılış; koç son 30 sorusunu tekrar sormaz.
+4. **Takıldım:** Önceki önerilerin başlangıçları tekrar edilmez.
+
+Gelecek hafta sor: tekrar hissi azaldı mı?
+
+### Kullanıcı kararı (27.12.2026)
+- A–I fikirleri sonra değerlendirilecek; kullanıcı seçmeden hiçbiri yapılmayacak.
+
+---
+
 ## 27.12.2026 — v1.12 (versionCode 13)
 
 ### Kontrol
