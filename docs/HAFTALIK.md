@@ -1,5 +1,7 @@
 # Haftalık bakım notları
 
+**Önce bunu oku:** `docs/UYGULAMA_DENETIM_KURALLARI.md`
+
 Her pazar otomatik tarama. Önceden sunulan fikirler tekrar sunulmaz; uygulananlar "✅ yapıldı" diye işaretlenir.
 
 ---
