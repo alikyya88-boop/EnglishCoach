@@ -18,7 +18,28 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: gradle assembleDebug --no-daemon
-      - run: cp app/build/outputs/apk/debug/app-debug.apk EnglishCoach.apk
+      - name: Yeni anahtarla imzala (anahtar devri, Android 9+)
+        # Eski anahtar (app/englishcoach.jks) herkese açık olduğu için imza yetkisi yeni gizli anahtara devredildi.
+        # Yeni anahtar ve şifresi sadece GitHub gizli ayarlarında: SIGN_KS_B64 (anahtar dosyası, base64) + SIGN_KS_PASS.
+        # app/englishcoach.jks silinmemeli: anahtar devri için hâlâ gerekli.
+        env:
+          SIGN_KS_PASS: ${{ secrets.SIGN_KS_PASS }}
+          SIGN_KS_B64: ${{ secrets.SIGN_KS_B64 }}
+        run: |
+          if [ -z "$SIGN_KS_PASS" ] || [ -z "$SIGN_KS_B64" ]; then echo "::error::SIGN_KS_PASS / SIGN_KS_B64 gizli ayarı eksik: APK yayınlanmadı"; exit 1; fi
+          KS="$RUNNER_TEMP/englishcoach-v2.p12"
+          echo "$SIGN_KS_B64" | tr -d ' \r\n' | base64 -d > "$KS"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1); echo "build-tools: $BT"
+          OLD="--ks app/englishcoach.jks --ks-key-alias englishcoach --ks-pass pass:englishcoach --key-pass pass:englishcoach"
+          NEW="--ks $KS --ks-type PKCS12 --ks-key-alias englishcoach2 --ks-pass env:SIGN_KS_PASS"
+          "$BT/apksigner" rotate --out lineage.bin --old-signer $OLD --new-signer $NEW
+          "$BT/apksigner" sign $OLD --next-signer $NEW --lineage lineage.bin --rotation-min-sdk-version 28 \
+              --out EnglishCoach.apk app/build/outputs/apk/debug/app-debug.apk
+          "$BT/apksigner" verify -v --print-certs EnglishCoach.apk | tee verify.txt
+          "$BT/apksigner" lineage --in EnglishCoach.apk --print-certs -v || true
+          # Güvenlik kontrolü: Android 9+ imzası yeni anahtar olmalı
+          grep -qi "58247686d3630a45cbce2c19d918fcb6e1fe152821cebd488678c2e1a6be5e72" verify.txt || { echo "::error::Yeni anahtar imzası bulunamadı"; exit 1; }
+          rm -f lineage.bin "$KS"
       - uses: actions/upload-artifact@v4
         with:
           name: EnglishCoach-apk
