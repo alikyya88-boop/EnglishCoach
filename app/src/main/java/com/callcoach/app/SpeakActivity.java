@@ -273,14 +273,31 @@ public class SpeakActivity extends Activity {
 
     private boolean heard = false, dialogPending = false;
     private String lastPartial = "";
-    private boolean recSingle = false;  // kısa kayıtlar (tekrar, düzeltme): ilk cümleden sonra bitir   // bazı telefonlarda kesin sonuç boş gelir; ara sonucu sakla
+    private boolean recSingle = false;  // kısa serbest kayıtlar (Türkçe yardım): ilk cümleden sonra bitir
+    private String recRef = null;       // tekrar edilen cümle: duraklamada bitirme, cümle tamamlanana kadar dinle
+    private static final long QUIET_MS = 4000, NOTHING_HEARD_MS = 20000;
     private int lastError = 0, failCount = 0;
 
     private final Runnable recTimeout = this::requestStop;
     private final Runnable recSafety = this::deliver;
+    /** Cümle tekrarında uzun süre yeni kelime duyulmadı: eldekiyle bitir. */
+    private final Runnable recQuiet = () -> {
+        if (!recActive) return;
+        if (rec != null) try { rec.cancel(); } catch (Exception ignored) { }
+        deliver();
+    };
 
     /** maxSec saniye dinler; sessizlikte kesilirse kendini yeniden başlatır (uzun cevaplar için). */
     private void record(int maxSec, String lang, TextView live, Done done) { record(maxSec, lang, live, done, null); }
+
+    /** Verilen cümlenin tekrarını dinler: duraklamalar kaydı bitirmez, parçalar birleştirilir. */
+    private void recordSentence(String sentence, TextView live, Done done, String hint) {
+        nextRef = sentence;
+        record(20 + 2 * words(sentence).size(), "en-US", live, done, hint);
+        nextRef = null;
+    }
+
+    private String nextRef = null;
 
     /** hint: Google ses penceresi açıkken üstte gösterilecek metin (pencere ekrandaki yazıyı kapattığı için). */
     private void record(int maxSec, String lang, TextView live, Done done, String hint) {
@@ -326,7 +343,8 @@ public class SpeakActivity extends Activity {
         heard = false;
         lastError = 0;
         lastPartial = "";
-        recSingle = maxSec <= 45;
+        recRef = nextRef;
+        recSingle = recRef == null && maxSec <= 45;
         recBuf = new StringBuilder();
         recDone = done;
         recLive = live;
@@ -336,6 +354,7 @@ public class SpeakActivity extends Activity {
         recStart = System.currentTimeMillis();
         recEnd = recStart + maxSec * 1000L;
         ui.postDelayed(recTimeout, maxSec * 1000L);
+        if (recRef != null) ui.postDelayed(recQuiet, NOTHING_HEARD_MS);
         if (recLive != null) { recLive.setText("⏳ Mikrofon hazırlanıyor…"); recLive.setTextColor(Ui.MUTED); }
         showStopButton(true);
         final int token = ++recToken;
@@ -415,6 +434,7 @@ public class SpeakActivity extends Activity {
         recStopping = false;
         ui.removeCallbacks(recTimeout);
         ui.removeCallbacks(recSafety);
+        ui.removeCallbacks(recQuiet);
         status.setText("");
         showStopButton(false);
         int secs = (int) Math.max(1, (System.currentTimeMillis() - recStart) / 1000);
@@ -437,6 +457,7 @@ public class SpeakActivity extends Activity {
         recDone = null;
         ui.removeCallbacks(recTimeout);
         ui.removeCallbacks(recSafety);
+        ui.removeCallbacks(recQuiet);
         showStopButton(false);
         if (rec != null) try { rec.cancel(); } catch (Exception ignored) { }
     }
@@ -491,6 +512,30 @@ public class SpeakActivity extends Activity {
         lastPartial = "";
     }
 
+    /** Cümle tekrarında bir parça bitti (duraklama). Cümle tamamlandıysa true; değilse devamı için sessizlik sayacını kurar. */
+    private boolean sentenceDone() {
+        if (recRef == null || recBuf.length() == 0) return false;
+        if (saidToTheEnd(recRef, recBuf.toString())) return true;
+        setLive(recBuf + " …");
+        return false;
+    }
+
+    /** Cümlenin son kelimesi ve kelimelerin en az %70'i söylendi mi? */
+    static boolean saidToTheEnd(String sentence, String said) {
+        List<String> ref = words(sentence);
+        if (ref.isEmpty()) return true;
+        boolean[] hit = matchWords(ref, words(said));
+        int ok = 0;
+        for (boolean h : hit) if (h) ok++;
+        return hit[hit.length - 1] && ok >= 0.7 * hit.length;
+    }
+
+    private void restartQuiet() {
+        if (recRef == null) return;
+        ui.removeCallbacks(recQuiet);
+        ui.postDelayed(recQuiet, QUIET_MS);
+    }
+
     private boolean timeLeft() { return System.currentTimeMillis() < recEnd - 1000; }
 
     private final RecognitionListener listener = new RecognitionListener() {
@@ -508,7 +553,10 @@ public class SpeakActivity extends Activity {
             if (!recActive || recLive == null) return;
             ArrayList<String> m = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             String part = (m != null && !m.isEmpty() && m.get(0) != null) ? m.get(0).trim() : "";
-            if (!part.isEmpty()) { heard = true; lastPartial = part; }
+            if (!part.isEmpty()) {
+                if (!part.equals(lastPartial)) restartQuiet();   // yeni kelime duyuldu
+                heard = true; lastPartial = part;
+            }
             recLive.setText((recBuf + " " + part).trim());
             setLive((recBuf + " " + part).trim());
             recLive.setTextColor(Ui.TEXT);
@@ -518,11 +566,11 @@ public class SpeakActivity extends Activity {
             if (!recActive) return;
             ArrayList<String> m = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             String best = (m != null && !m.isEmpty() && m.get(0) != null) ? m.get(0).trim() : "";
-            if (!best.isEmpty()) { lastPartial = best; heard = true; }
+            if (!best.isEmpty()) { lastPartial = best; heard = true; restartQuiet(); }
             flushPartial();   // kesin sonuç boşsa son ara sonucu kullan
             if (recLive != null) recLive.setText(recBuf.toString());
             setLive(recBuf.toString());
-            if (recSingle && recBuf.length() > 0) { deliver(); return; }
+            if (recSingle && recBuf.length() > 0 || sentenceDone()) { deliver(); return; }
             if (!recStopping && timeLeft()) startRec(); else deliver();
         }
 
@@ -531,7 +579,7 @@ public class SpeakActivity extends Activity {
             lastError = error;
             flushPartial();   // hata gelse de o ana kadar duyulanı kaybetme
             boolean silent = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
-            if (recSingle && recBuf.length() > 0) { deliver(); return; }
+            if (recSingle && recBuf.length() > 0 || sentenceDone()) { deliver(); return; }
             if (!recStopping && timeLeft() && (silent || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
                 final int token = recToken;
                 ui.postDelayed(() -> { if (recActive && !recStopping && token == recToken) startRec(); }, 250);
@@ -784,7 +832,7 @@ public class SpeakActivity extends Activity {
         go.setOnClickListener(v -> {
             result.removeAllViews();
             if (store.hasAzure()) { speak(en, rate, () -> azureRecord(en, live, result, go)); return; }
-            speak(en, rate, () -> record(15 + en.split("\\s+").length, "en-US", live, (said, secs) -> {
+            speak(en, rate, () -> recordSentence(en, live, (said, secs) -> {
                 live.setText("Sen: " + (said.isEmpty() ? "(duyulamadı)" : said));
                 live.setTextColor(Ui.MUTED);
                 TextView ref = Ui.text(this, "", 18, Ui.TEXT, false);
@@ -1154,7 +1202,7 @@ public class SpeakActivity extends Activity {
         Button say = smallBtn("🎤 Doğrusunu sesli söyle");
         Button hear = smallBtn("🔊 Dinle");
         hear.setOnClickListener(v -> speak(better, chatRate(), null));
-        say.setOnClickListener(v -> record(15 + better.split("\\s+").length, "en-US", res, (said, secs) -> {
+        say.setOnClickListener(v -> recordSentence(better, res, (said, secs) -> {
             int pct = colorMatch(res, better, said);
             res.append(pct >= 85 ? "\n✅ Harika, doğru söyledin!" : "\n🔁 %" + pct + " — bir kez daha dene.");
         }, better));
