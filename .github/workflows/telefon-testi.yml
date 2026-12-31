@@ -41,3 +41,39 @@ jobs:
           name: telefon-testi
           path: telefon-testi
           retention-days: 30
+  yayinla:
+    # Ekran görüntülerini ve raporu "telefon-sonuc" dalına yazar (tek commit, hep son test). Haftalık bakım buradan bakar.
+    needs: telefon
+    if: ${{ always() && needs.telefon.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: telefon-testi
+          path: sonuc
+      - name: Küçült ve dala yaz
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install --quiet --break-system-packages pillow
+          cd sonuc
+          python3 - <<'PY'
+          import glob, os
+          from PIL import Image
+          for p in glob.glob("*/*.png"):
+              try:
+                  g = Image.open(p).convert("RGB")
+                  g.thumbnail((900, 900))
+                  g.save(p[:-3] + "jpg", quality=80)
+              except OSError:
+                  print("okunamadı:", p)
+              os.remove(p)
+          PY
+          git init -q -b telefon-sonuc
+          git config user.name "telefon-testi"
+          git config user.email "telefon-testi@users.noreply.github.com"
+          git add -A
+          git commit -qm "Telefon testi ${{ github.run_number }} [skip ci]"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" telefon-sonuc

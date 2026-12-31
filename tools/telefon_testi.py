@@ -62,6 +62,17 @@ def ondeki():
     return m.groups() if m else ("", "")
 
 
+def sistem_penceresi():
+    """Yavaş sanal telefonda çıkan "System UI yanıt vermiyor" gibi pencereleri kapatır (uygulamanınkini değil)."""
+    w = sh("dumpsys window | grep mCurrentFocus")
+    if "Not Responding" in w and PKG not in w:
+        sh("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+        for o in ogeler() or []:
+            if o[1].strip().lower() in ("wait", "close app"):
+                sh(f"input tap {o[2]} {o[3]}")
+                break
+
+
 def ac():
     sh(f"monkey -p {PKG} -c android.intent.category.LAUNCHER 1")
     time.sleep(5)
@@ -93,7 +104,15 @@ def senaryo(ad, yazi, karanlik, kucuk, net, dondur):
     if ad != "1-normal":  # ilk senaryoda izin penceresi de görülsün
         sh(f"pm grant {PKG} android.permission.RECORD_AUDIO 2>/dev/null")
     ac()
-    acildi = ondeki()[0] == PKG or bool([o for o in ogeler() or [] if o[0] == PKG])
+    acildi = False
+    for _ in range(6):  # yavaş sanal telefona ~1 dakika tanı
+        acildi = ondeki()[0] == PKG or bool([o for o in ogeler() or [] if o[0] == PKG])
+        if acildi:
+            break
+        print(ad, "bekleniyor, öndeki pencere:", re.findall(r"mCurrentFocus=.*", sh("dumpsys window"))[:3], flush=True)
+        sistem_penceresi()
+        time.sleep(5)
+        ac()
     ekran(klasor, 0, "acilis")
     gorulen, ekranlar, n = set(), {ondeki()[1]}, 0
     while n < DOKUNMA:
