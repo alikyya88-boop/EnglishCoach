@@ -9,6 +9,16 @@ Her pazar otomatik tarama. Önceden sunulan fikirler tekrar sunulmaz; uygulananl
 ---
 
 
+## 31.12.2026 — v1.15 (versionCode 16), hafta içi düzeltme
+
+Kullanıcı: "Shadowing'de cümleyi tek seferde ve çok hızlı okumak zorunda kalıyorum, yoksa kesiliyor." Hata tekrarlandı: cümlenin yarısı söylenip durulunca kayıt bitiyor, puan %45 çıkıyordu. Sebep: kısa kayıtlarda ilk sonuç gelince kaydı bitiren `recSingle` (v1.3'ten beri).
+
+### Düzeltme (kullanıcı kartla onayladı; kartta 1.14 yazıyordu, o numara imza sürümünde kullanıldığı için 1.15 oldu)
+- Cümle tekrarında (Shadowing ve "Doğrusunu sesli söyle") duraklama kaydı bitirmez, parçalar birleşir. Kayıt; cümlenin sonu duyulunca (son kelime + kelimelerin en az %70'i), 4 sn yeni kelime gelmeyince, 20 sn hiçbir şey duyulmayınca ya da ⏹ ile biter.
+- Test: `SentenceRecordingTest` (7 durum) repoya eklendi; "Test" iş akışı her PR'da çalışır. Test için `android.useAndroidX=true` yapıldı, uygulamanın kendisine kütüphane eklenmedi.
+- Bilinen sınır: duraklamadan sonra tanıma yeniden başlarken çok kısa bir an kelime kaçabilir. Kullanıcıya sor.
+- Geri alma: bu PR geri alınır, versionCode artırılarak yeni sürüm çıkarılır (telefon eski numaraya dönmez).
+
 ## 31.12.2026 — Sanal telefon testi eklendi
 - Çökme yok (6 durum). Ulaşılan ekranlar: ana ekran ve Ayarlar. Konuşma, Okuma, Dinleme ekranları anahtar istediği için DENENMEDİ.
 - Büyük yazı, küçük ekran, internetsiz ve döndürme görüntülerinde bakılan ekranlarda kesilen yazı görülmedi.
