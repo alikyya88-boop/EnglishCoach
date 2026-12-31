@@ -2,6 +2,8 @@
 
 **Önce bunu oku:** `docs/UYGULAMA_DENETIM_KURALLARI.md`
 
+**İMZA (31.12.2026, v1.14, build-21):** APK, GitHub gizli ayarlarındaki yeni anahtarla (`SIGN_KS_B64` + `SIGN_KS_PASS`) anahtar devri yapılarak imzalanıyor. build.yml'deki imza adımını ve `app/englishcoach.jks` dosyasını DEĞİŞTİRME; yoksa telefonda güncelleme bozulur. Yeni anahtar SHA-256: 58247686d363… Dosyaların yedeği kullanıcıda.
+
 Her pazar otomatik tarama. Önceden sunulan fikirler tekrar sunulmaz; uygulananlar "✅ yapıldı" diye işaretlenir.
 
 ---
