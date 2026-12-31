@@ -68,19 +68,23 @@ def ondeki():
 
 
 def sistem_penceresi():
-    """Yavaş sanal telefonda çıkan "System UI yanıt vermiyor" gibi pencereleri kapatır (uygulamanınkini değil)."""
-    w = sh("dumpsys window | grep mCurrentFocus")
-    if "Not Responding" in w and PKG not in w:
-        sh("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+    """Sanal telefonun kendi donma penceresini ("Pixel Launcher isn't responding" gibi) kapatır; uygulamanınkine dokunmaz."""
+    donan = re.findall(r"Application Not Responding: ([\w.]+)", sh("dumpsys window windows"))
+    if not donan or PKG in donan:
+        return
+    print("sistem penceresi kapatılıyor:", sorted(set(donan)), flush=True)
+    for ad in ("close app", "wait"):
         for o in ogeler() or []:
-            if o[1].strip().lower() in ("wait", "close app"):
+            if o[1].strip().lower() == ad:
                 sh(f"input tap {o[2]} {o[3]}")
-                break
+                time.sleep(2)
+                return
 
 
 def ac():
     sh(f"monkey -p {PKG} -c android.intent.category.LAUNCHER 1")
     time.sleep(5)
+    sistem_penceresi()
 
 
 def cokmeler():
@@ -130,6 +134,7 @@ def senaryo(ad, yazi, karanlik, kucuk, net, dondur):
         yeni = [o for o in L if o[0] == PKG and (e, o[1], o[4]) not in gorulen]
         n += 1
         if not yeni:
+            sistem_penceresi()
             sh("input keyevent KEYCODE_BACK")
             time.sleep(1.5)
             if ondeki()[0] != PKG:
@@ -163,6 +168,7 @@ def main():
     r = subprocess.run(["adb", "install", "-r", APK], capture_output=True, text=True)
     if "Success" not in r.stdout:
         sys.exit("Kurulum başarısız: " + r.stdout + r.stderr)
+    sh("settings put global hide_error_dialogs 1")  # donma pencereleri ekranı kapatmasın; çökme kayıttan okunur
     S = [senaryo(*s) for s in SENARYOLAR]
     Y = ["# Sanal telefon testi", "", "| Durum | Açıldı | Dokunma | Çökme | Donma | Görülen ekranlar |", "|---|---|---|---|---|---|"]
     for s in S:
