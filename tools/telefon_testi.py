@@ -58,8 +58,14 @@ def ogeler():
 
 
 def ondeki():
-    m = re.search(r"mCurrentFocus=.*?\s([\w.]+)/([\w.$]+)\}", sh("dumpsys window"))
-    return m.groups() if m else ("", "")
+    """Öndeki (paket, ekran). Pencere bilgisi boş gelirse etkinlik listesine bakar."""
+    for komut, desen in (("dumpsys window", r"mCurrentFocus=.*?\s([\w.]+)/([\w.$]+)\}"),
+                         ("dumpsys activity activities", r"ResumedActivity.*?\s([\w.]+)/([\w.$]+)")):
+        m = re.search(desen, sh(komut))
+        if m:
+            p, e = m.groups()
+            return p, p + e if e.startswith(".") else e
+    return "", ""
 
 
 def sistem_penceresi():
