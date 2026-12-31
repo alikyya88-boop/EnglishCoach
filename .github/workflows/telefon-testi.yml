@@ -1,0 +1,77 @@
+name: Telefon testi
+# Her başarılı APK derlemesinden sonra uygulamayı sanal telefonda dener. Sürümü engellemez; çökme varsa kırmızı olur.
+on:
+  workflow_run:
+    workflows: [ "Build APK" ]
+    types: [ completed ]
+    branches: [ main ]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  telefon:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Son sürümü indir
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --repo "$GITHUB_REPOSITORY" --pattern 'EnglishCoach.apk' --output uygulama.apk
+      - name: Sanal telefon için hızlandırmayı aç
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Dene
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: python3 tools/telefon_testi.py com.callcoach.app uygulama.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: telefon-testi
+          path: telefon-testi
+          retention-days: 30
+  yayinla:
+    # Ekran görüntülerini ve raporu "telefon-sonuc" dalına yazar (tek commit, hep son test). Haftalık bakım buradan bakar.
+    needs: telefon
+    if: ${{ always() && needs.telefon.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: telefon-testi
+          path: sonuc
+      - name: Küçült ve dala yaz
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install --quiet --break-system-packages pillow
+          cd sonuc
+          python3 - <<'PY'
+          import glob, os
+          from PIL import Image
+          for p in glob.glob("*/*.png"):
+              try:
+                  g = Image.open(p).convert("RGB")
+                  g.thumbnail((900, 900))
+                  g.save(p[:-3] + "jpg", quality=80)
+              except OSError:
+                  print("okunamadı:", p)
+              os.remove(p)
+          PY
+          git init -q -b telefon-sonuc
+          git config user.name "telefon-testi"
+          git config user.email "telefon-testi@users.noreply.github.com"
+          git add -A
+          git commit -qm "Telefon testi ${{ github.run_number }} [skip ci]"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" telefon-sonuc

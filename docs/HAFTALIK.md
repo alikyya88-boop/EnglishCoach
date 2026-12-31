@@ -8,6 +8,11 @@ Her pazar otomatik tarama. Önceden sunulan fikirler tekrar sunulmaz; uygulananl
 
 ---
 
+
+## 31.12.2026 — Sanal telefon testi eklendi
+- Çökme yok (6 durum). Ulaşılan ekranlar: ana ekran ve Ayarlar. Konuşma, Okuma, Dinleme ekranları anahtar istediği için DENENMEDİ.
+- Büyük yazı, küçük ekran, internetsiz ve döndürme görüntülerinde bakılan ekranlarda kesilen yazı görülmedi.
+
 ## 29.12.2026 — v1.13 (versionCode 14), hafta içi düzeltme
 
 Kullanıcı: "Konuşma bölümünde hep aynı cümle, kalıp ve paragraflar var." Sebep: Shadowing isteği her gün birebir aynıydı, geçmiş hatırlanmıyordu, aynı gün tekrar girince set baştan başlıyordu; sohbette seviye başına 6 konu vardı.
